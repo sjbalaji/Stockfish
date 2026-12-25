@@ -1,0 +1,215 @@
+import { Router } from 'express';
+import { Chess } from 'chess.js';
+import { enginePool } from '../engine/enginePool.js';
+import { expectedScoreForPlayer } from '../analysis/classifier.js';
+import { isCardDue, normalizeFenForDedup, scheduleSm2 } from '../srs/sm2.js';
+import { store } from '../storage/store.js';
+import type { MistakeCard } from '../types.js';
+
+export const mistakesRouter = Router();
+
+/**
+ * Lazily backfills lastOpponentMoveUci / lastOpponentMoveSan for older saved cards
+ * by replaying the matching Chess.com or local game once.
+ */
+function backfillLastOpponentMoves(cards: MistakeCard[]): MistakeCard[] {
+  const needsBackfill = cards.some((c) => !c.lastOpponentMoveUci);
+  if (!needsBackfill) return cards;
+
+  const ccGames = store.getChessComGames();
+  const localGames = store.getLocalGames();
+  const ccByUrl = new Map(ccGames.map((g) => [g.url, g]));
+
+  let changed = false;
+
+  const findPrevMoveInGame = (
+    movesUci: string[],
+    targetNormFen: string,
+  ): { uci: string; san: string } | null => {
+    const chess = new Chess();
+    let prev: { uci: string; san: string } | null = null;
+    for (const uci of movesUci) {
+      if (normalizeFenForDedup(chess.fen()) === targetNormFen) {
+        return prev;
+      }
+      try {
+        const m = chess.move({
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          promotion: uci.length >= 5 ? uci[4] : undefined,
+        });
+        if (!m) break;
+        prev = { uci, san: m.san };
+      } catch {
+        break;
+      }
+    }
+    return null;
+  };
+
+  for (const card of cards) {
+    if (card.lastOpponentMoveUci) continue;
+    let found: { uci: string; san: string } | null = null;
+
+    if (card.sourceGameUrl) {
+      const g = ccByUrl.get(card.sourceGameUrl);
+      if (g) found = findPrevMoveInGame(g.movesUci, card.normalizedFen);
+    }
+    if (!found) {
+      for (const g of localGames) {
+        found = findPrevMoveInGame(g.movesUci, card.normalizedFen);
+        if (found) break;
+      }
+    }
+
+    if (found) {
+      card.lastOpponentMoveUci = found.uci;
+      card.lastOpponentMoveSan = found.san;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    store.saveMistakes(cards);
+  }
+  return cards;
+}
+
+mistakesRouter.get('/', (req, res) => {
+  const { source, color, classification } = req.query as {
+    source?: string;
+    color?: string;
+    classification?: string;
+  };
+  let cards = backfillLastOpponentMoves(store.getMistakes());
+  if (source && source !== 'all') {
+    cards = cards.filter((c) => c.source === source);
+  }
+  if (color === 'w' || color === 'b') {
+    cards = cards.filter((c) => c.playerColor === color);
+  }
+  if (classification && classification !== 'all') {
+    cards = cards.filter((c) => c.classification === classification);
+  }
+
+  const now = new Date();
+  const dueCount = cards.filter((c) => isCardDue(c, now)).length;
+  const masteredCount = cards.filter((c) => c.repetitions >= 3).length;
+
+  res.json({
+    mistakes: cards,
+    dueCount,
+    masteredCount,
+    totalCount: cards.length,
+  });
+});
+
+mistakesRouter.get('/due', (req, res) => {
+  const { source } = req.query as { source?: string };
+  const now = new Date();
+  let due = store.getMistakes().filter((c) => isCardDue(c, now));
+  if (source && source !== 'all') {
+    due = due.filter((c) => c.source === source);
+  }
+  res.json({ mistakes: due, count: due.length });
+});
+
+mistakesRouter.post('/', (req, res) => {
+  const body = req.body;
+  if (!body?.fen || !body?.playedMoveUci || !body?.bestMoveUci) {
+    res.status(400).json({ error: 'fen, playedMoveUci, and bestMoveUci are required' });
+    return;
+  }
+  const card = store.upsertMistake({
+    fen: body.fen,
+    playerColor: body.playerColor ?? 'w',
+    source: body.source ?? 'local',
+    sourceGameUrl: body.sourceGameUrl,
+    sourceOpponent: body.sourceOpponent,
+    sourceOpponentElo: body.sourceOpponentElo,
+    sourceDate: body.sourceDate,
+    openingId: body.openingId ?? 'custom',
+    openingName: body.openingName ?? 'Custom Position',
+    eco: body.eco,
+    playedMoveUci: body.playedMoveUci,
+    playedMoveSan: body.playedMoveSan ?? body.playedMoveUci,
+    bestMoveUci: body.bestMoveUci,
+    bestMoveSan: body.bestMoveSan ?? body.bestMoveUci,
+    acceptedMovesUci: body.acceptedMovesUci ?? [body.bestMoveUci],
+    refutationPvUci: body.refutationPvUci ?? [],
+    refutationPvSan: body.refutationPvSan ?? [],
+    bestPvUci: body.bestPvUci ?? [body.bestMoveUci],
+    bestPvSan: body.bestPvSan ?? [body.bestMoveSan ?? body.bestMoveUci],
+    classification: body.classification ?? 'mistake',
+    evalDropCp: body.evalDropCp ?? 150,
+    winProbDrop: body.winProbDrop ?? 0.15,
+    explanation: body.explanation ?? 'Saved mistake position for review.',
+  });
+  res.status(201).json({ mistake: card });
+});
+
+mistakesRouter.post('/:id/attempt', async (req, res) => {
+  const { id } = req.params;
+  const { moveUci, usedHint = false } = req.body as { moveUci: string; usedHint?: boolean };
+
+  const cards = store.getMistakes();
+  const card = cards.find((c) => c.id === id);
+  if (!card) {
+    res.status(404).json({ error: 'Mistake card not found' });
+    return;
+  }
+
+  const chess = new Chess(card.fen);
+  const from = moveUci.slice(0, 2);
+  const to = moveUci.slice(2, 4);
+  const promotion = moveUci.length >= 5 ? moveUci[4] : undefined;
+  const applied = chess.move({ from, to, promotion });
+  if (!applied) {
+    res.status(400).json({ error: 'Illegal move attempted' });
+    return;
+  }
+
+  let passed = card.acceptedMovesUci.includes(moveUci) || moveUci === card.bestMoveUci;
+  let feedback = passed
+    ? `Great find! ${applied.san} solves the position cleanly.`
+    : moveUci === card.playedMoveUci
+      ? `That's the exact mistake (${card.playedMoveSan}) from before! ${card.explanation}`
+      : `${applied.san} isn't the strongest here — let's check Stockfish...`;
+
+  // If the user played an unlisted legal move (not the old blunder), verify live with Stockfish
+  if (!passed && moveUci !== card.playedMoveUci) {
+    const [beforeAnalysis, afterAnalysis] = await Promise.all([
+      enginePool.analyzePosition(card.fen, { depth: 13, multipv: 1 }),
+      enginePool.analyzePosition(chess.fen(), { depth: 13, multipv: 1 }),
+    ]);
+    const expBefore = expectedScoreForPlayer(beforeAnalysis.wdlWhite, card.playerColor);
+    const expAfter = expectedScoreForPlayer(afterAnalysis.wdlWhite, card.playerColor);
+    const drop = Math.max(0, expBefore - expAfter);
+
+    if (drop <= 0.04) {
+      passed = true;
+      feedback = `Strong alternative! ${applied.san} is almost as strong as ${card.bestMoveSan}.`;
+    } else {
+      feedback = `${applied.san} still loses advantage (-${Math.round(drop * 100)}% win chance). Try finding ${card.bestMoveSan} or a sounder continuation!`;
+    }
+  }
+
+  const updated = scheduleSm2(card, passed, usedHint);
+  store.updateMistake(updated);
+
+  res.json({
+    passed,
+    feedback,
+    attemptedSan: applied.san,
+    mistake: updated,
+  });
+});
+
+mistakesRouter.delete('/:id', (req, res) => {
+  const deleted = store.deleteMistake(req.params.id);
+  if (!deleted) {
+    res.status(404).json({ error: 'Mistake card not found' });
+    return;
+  }
+  res.json({ deleted: true });
+});

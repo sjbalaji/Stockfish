@@ -1,0 +1,57 @@
+#!/bin/zsh
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+
+# Resolve project directory cleanly (in-place bundle, env override, or local user config)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CANDIDATE_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+CONFIG_FILE="${HOME}/.config/openingforge/project_dir"
+
+if [[ -f "$CANDIDATE_DIR/server/dist/index.js" ]]; then
+  PROJECT_DIR="$CANDIDATE_DIR"
+elif [[ -n "${OPENINGFORGE_DIR:-}" && -f "$OPENINGFORGE_DIR/server/dist/index.js" ]]; then
+  PROJECT_DIR="$OPENINGFORGE_DIR"
+elif [[ -f "$CONFIG_FILE" ]]; then
+  PROJECT_DIR="$(cat "$CONFIG_FILE")"
+else
+  PROJECT_DIR="${HOME}/chess-trainer/Stockfish/opening-trainer"
+fi
+
+PORT="${PORT:-3001}"
+URL="http://localhost:${PORT}"
+DATA_DIR="$PROJECT_DIR/server/data"
+LOG_FILE="$DATA_DIR/launcher.log"
+mkdir -p "$DATA_DIR"
+
+# Ensure build exists
+if [[ ! -f "$PROJECT_DIR/server/dist/index.js" || ! -f "$PROJECT_DIR/client/dist/index.html" ]]; then
+  osascript -e 'display notification "Building OpeningForge for first launch..." with title "OpeningForge"' || true
+  (cd "$PROJECT_DIR" && npm run build >> "$LOG_FILE" 2>&1)
+fi
+
+# Start OpeningForge server if not already listening
+if ! curl -sf "${URL}/api/health" >/dev/null 2>&1; then
+  cd "$PROJECT_DIR"
+  nohup node "$PROJECT_DIR/server/dist/index.js" >> "$LOG_FILE" 2>&1 </dev/null &
+  disown || true
+
+  # Wait up to 8 seconds for Stockfish & Express to be ready
+  for _ in {1..32}; do
+    if curl -sf "${URL}/api/health" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.25
+  done
+fi
+
+# Open as a clean standalone Mac app window (Chrome --app mode), falling back to default browser
+if [[ -d "/Applications/Google Chrome.app" ]]; then
+  open -na "Google Chrome" --args --app="${URL}" --window-size=1380,880
+elif [[ -d "/Applications/Brave Browser.app" ]]; then
+  open -na "Brave Browser" --args --app="${URL}" --window-size=1380,880
+elif [[ -d "/Applications/Microsoft Edge.app" ]]; then
+  open -na "Microsoft Edge" --args --app="${URL}" --window-size=1380,880
+else
+  open "${URL}"
+fi

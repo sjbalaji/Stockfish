@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Compiled outputs
+server/dist/
+client/dist/
+
+# Personal user data, Chess.com history, mistakes, chat logs & API keys (NEVER commit)
+server/data/
+*.log
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor artifacts
+.DS_Store
+**/.DS_Store
+*.tmp
+*.swp
