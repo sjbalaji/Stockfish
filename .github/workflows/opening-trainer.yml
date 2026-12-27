@@ -1,0 +1,39 @@
+name: OpeningForge CI
+
+on:
+  push:
+    paths:
+      - 'opening-trainer/**'
+      - '.github/workflows/opening-trainer.yml'
+  pull_request:
+    paths:
+      - 'opening-trainer/**'
+      - '.github/workflows/opening-trainer.yml'
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            opening-trainer/package-lock.json
+            opening-trainer/server/package-lock.json
+            opening-trainer/client/package-lock.json
+
+      - name: Build native Stockfish binary
+        run: make -C src -j$(nproc) build ARCH=x86-64
+
+      - name: Install OpeningForge dependencies
+        working-directory: opening-trainer
+        run: make install
+
+      - name: Build server & client and run all tests
+        working-directory: opening-trainer
+        run: make build && make test

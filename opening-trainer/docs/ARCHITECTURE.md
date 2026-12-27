@@ -1,4 +1,4 @@
-# OpeningForge Architecture (`v0.1`)
+# OpeningForge Architecture (`v0.2.1`)
 
 This document describes the system architecture, component boundaries, engine integration, data flow, and security/privacy model of **OpeningForge**.
 
@@ -9,28 +9,29 @@ This document describes the system architecture, component boundaries, engine in
 ```mermaid
 flowchart TB
     subgraph Client["Frontend SPA (React 19 + TypeScript + Vite + Tailwind v4)"]
-        NAV["App Shell & Tab History Stack\n(Back Navigation + Stop All Modal)"]
-        OB["OpeningBrowser\n20 Openings • W/B Picker • Tabiya"]
-        ARENA["TrainingArena\nSVG ChessBoard • EvalBar • EvalChart\nCoach / Test / Review • HintCard • WhyMove"]
-        SRS["MistakeTrainer\nSM-2 Queue • P/H/R Shortcuts • Refutation Stepper"]
-        COACH["CoachTab\nWhite vs Black Leaks • Auto-Tracked Plan • Inline SSE Scan"]
+        NAV["App Shell & Tab History Stack\n(Back Navigation • Stop All • i Changelog • Q Shortcuts)"]
+        OB["OpeningBrowser\n129 Openings (118 GM Black) • Tried/Perfect • W/B Picker"]
+        ARENA["TrainingArena\nSVG ChessBoard • EvalBar • EvalChart • Next Variant (V)\nRepertoireVariationsPanel • CoachFixQueueBar"]
+        SRS["MistakeTrainer\nSM-2 Queue • S/H/P/W/B/R/N Shortcuts • MistakeMoveChat"]
+        COACH["CoachTab\nAccuracy & Blunder Control • Stitched Fix Queue\nWhite vs Black Leaks • Auto-Tracked Plan • Inline SSE Scan"]
         CHAT["CoachChatTab\nMarkdown Chat • Live Board & Profile Context"]
-        PROG["ProgressDashboard & ChessComHub\nDual-Series Elo Chart • Batch Game Scanner"]
+        PROG["ProgressDashboard & ChessComHub\nDual-Series Elo Chart • Practice Tracker • Batch Scanner"]
     end
 
     subgraph Server["Backend API (Node.js + Express 5 + TypeScript)"]
-        ROUTES["REST + SSE Routers\n/api/openings • /api/engine • /api/mistakes\n/api/progress • /api/chesscom • /api/coach • /api/coach-chat"]
+        ROUTES["REST + SSE Routers\n/api/openings • /api/engine • /api/mistakes • /api/repertoire\n/api/progress • /api/chesscom • /api/coach • /api/coach-chat"]
         STATIC["Static Asset Server\n(Serves client/dist in Prod / Mac App mode)"]
 
         subgraph Core["Domain Engines"]
-            CAT["Opening Catalog\n20 Curated Lines + ECO/Move Matcher"]
+            CAT["Opening Catalog & Practice Stats\n129 Curated Lines • Tried/Perfect Aggregator"]
+            VAR["Adaptive Variation Discovery\nCatalog Siblings + Stockfish MultiPV Sidelines"]
             CLS["WDL Move Classifier\n& Mistake Explainer"]
-            WHY["Move Rationale & 4-Move\nHint Comparison Engine"]
+            WHY["Move Rationale, Positional Cue\n& 4-Move Hint Engine"]
             ELO["Sparring Elo & CAPS\nOpening Elo Estimator"]
-            SM2["SM-2 Spaced Repetition\nScheduler"]
-            CENG["Coach Diagnostic &\nPlan Auto-Tracker"]
+            SM2["SM-2 Spaced Repetition\n(Mistakes & Repertoire Retests)"]
+            CENG["Coach Diagnostic Engine\nAccuracy & Blunder Control + Auto-Tracked Plan"]
             CC["Chess.com PubAPI Client\n& Batch Opening Analyzer"]
-            AI["Coach Chat Orchestrator\n(Local agy CLI / Gemini API)"]
+            AI["Coach Chat & Clue Batcher\n(Local agy CLI / Gemini API)"]
         end
 
         POOL["Dual Stockfish UCI Pool"]
@@ -50,6 +51,7 @@ flowchart TB
     Core --> STORE
     CLS --> POOL
     WHY --> POOL
+    VAR --> POOL
     CC --> POOL
     POOL <-->|"UCI stdin/stdout"| SF_A
     POOL <-->|"UCI stdin/stdout"| SF_O
@@ -62,7 +64,7 @@ flowchart TB
 
 ## 2. Dual Stockfish UCI Worker Architecture
 
-To avoid blocking user coaching feedback while an opponent move or batch game scan runs—and to keep analysis strictly at full strength regardless of opponent Elo—the backend manages **two dedicated persistent Stockfish child processes** ([`server/src/engine/enginePool.ts`](../server/src/engine/enginePool.ts)):
+To avoid blocking user coaching feedback while an opponent move, sideline discovery, or batch game scan runs—and to keep analysis strictly at full strength regardless of opponent Elo—the backend manages **two dedicated persistent Stockfish child processes** ([`server/src/engine/enginePool.ts`](../server/src/engine/enginePool.ts)):
 
 ```mermaid
 flowchart LR
@@ -90,7 +92,7 @@ sequenceDiagram
     participant U as User (ChessBoard)
     participant API as Express /api/engine
     participant SF as Stockfish Analysis Worker
-    participant C as Classifier & WhyMove
+    participant C as Classifier, WhyMove & PositionalCue
     participant S as Mistake Bank (SM-2)
 
     U->>API: POST /api/engine/evaluate-move (fenBefore, playedMoveUci)
@@ -99,7 +101,7 @@ sequenceDiagram
     API->>SF: analyze(fenAfter, MultiPV=3, WDL=on)
     SF-->>API: analysisAfter (Refutation PV + WDL)
     API->>C: Compute ΔE = E_before - E_after & Accuracy %
-    C->>C: Generate mistake explanation + playedMoveWhy + bestMoveWhy
+    C->>C: Generate explanation, playedMoveWhy, bestMoveWhy, positionalCue
     alt Mistake (ΔE > 0.10) or Blunder (ΔE > 0.20 / mate)
         API->>S: Upsert MistakeCard (deduped by normalized FEN + color)
     end
@@ -124,17 +126,17 @@ flowchart LR
     CC["Chess.com PubAPI\n/profile • /stats • /games/archives"] -->|"Cached per month"| SYNC["chesscomGames.json"]
     SYNC -->|"SSE Batch Scan\n(Plies 1–28, reuse analysisAfter)"| SCAN["Stockfish Opening Scanner"]
     SCAN -->|"Auto-extract ? / ??"| BANK["SM-2 Mistake Bank\n(mistakes.json)"]
-    SCAN -->|"Opening Accuracy & W/D/L"| DIAG["Coach Diagnostic Engine\n(White vs Black Leaks • Castling ≤10)"]
+    SCAN -->|"Accuracy, ??/game, W/D/L"| DIAG["Coach Diagnostic Engine\n(Accuracy & Blunder Control • White vs Black Leaks)"]
 
-    LOCAL["Local Drills & Rated\nTest-Mode Games"] -->|"Sparring Elo + Opening Elo"| DIAG
+    LOCAL["Local Drills, Variations &\nRated Test-Mode Games"] -->|"Tried/Perfect + Sparring Elo"| DIAG
     LOCAL -->|"Auto-extract ? / ??"| BANK
 
-    DIAG --> PLAN["Auto-Tracked 6-Step Plan\n(coachState.json)"]
-    PLAN -->|"1-Click Launch"| TRAIN["Guided Drill / Test Game /\nMistake Trainer"]
+    DIAG --> PLAN["Auto-Tracked Plan &\nStitched Drill Fix Queue"]
+    PLAN -->|"1-Click Launch"| TRAIN["Guided Drill / Blind Retest /\nMistake Trainer"]
     BANK -->|"3-Tier Queue:\nNew -> Due -> Done"| TRAIN
     TRAIN -->|"Live Progress & Check-Ins"| DIAG
 
-    DIAG -->|"Injected Context"| CHAT["Chat with Coach\n(Local agy CLI / Gemini)"]
+    DIAG -->|"Injected Context"| CHAT["Chat with Coach & Inline Q&A\n(Local agy CLI / Gemini)"]
 ```
 
 ### Key Performance Optimization in Batch Scanning
@@ -148,24 +150,34 @@ When scanning a 14-move opening (28 plies) of a Chess.com game, `analysisAfter` 
 | :--- | :--- | :--- |
 | **System** | `GET /api/health` | Engine readiness, Stockfish version, server PID |
 | | `POST /api/system/shutdown` | Cleanly shuts down Stockfish workers, active `agy`, and Express |
-| **Openings** | `GET /api/openings` | 20 curated openings enriched with local & Chess.com stats + Elo presets |
+| **Openings** | `GET /api/openings` | 129 curated openings enriched with Tried/Perfect, local & Chess.com stats + Elo presets |
+| | `POST /api/openings/:id/attempt` | Records an opening try and upgrades to ★ Perfect on clean completion |
+| **Repertoire** | `GET /api/repertoire` | Saved opening main lines & variations with SM-2 due/mastered counts |
+| | `POST /api/repertoire/suggest` | Discovers GM catalog sibling variations + Stockfish `MultiPV` sidelines |
+| | `POST /api/repertoire`, `/bulk` | Saves one or multiple variations to the spaced-repetition repertoire |
+| | `POST /api/repertoire/:id/result` | Records drill / blind retest outcome & schedules next SM-2 or quick delay |
+| | `DELETE /api/repertoire/:id` | Removes a saved variation |
 | **Engine** | `POST /api/engine/move` | Opponent reply (book move when Stay-in-Book is on, else Elo-limited Stockfish) |
 | | `POST /api/engine/evaluate-move` | Live Coach Mode move classification, refutation PV, rationale, and mistake save |
 | | `POST /api/engine/hint` | `MultiPV 4` best move vs. 3 alternatives comparison with runnable PVs |
 | | `POST /api/engine/explain-move` | Fast `chess.js` rationale (`ⓘ` Why this move?) for any FEN + UCI move |
-| | `POST /api/engine/review-game` | Batch review of a finished local game + Sparring/Opening Elo updates |
-| **Mistakes** | `GET /api/mistakes`, `GET /api/mistakes/due` | Filterable SM-2 mistake queue |
+| | `POST /api/engine/review-game` | Batch review of a finished local game + Sparring/Opening Elo & Perfect tracking |
+| **Mistakes** | `GET /api/mistakes`, `GET /api/mistakes/due` | Filterable SM-2 mistake queue (auto-backfills opponent last move & positional cues) |
 | | `POST /api/mistakes/:id/attempt` | Validates drill attempt (accepted moves or live Stockfish check) & runs SM-2 |
+| | `POST /api/mistakes/:id/coach-clue` | Generates & caches no-spoiler Coach Chat positional clue for a card |
+| | `POST /api/mistakes/preprocess-cues`, `/preprocess-coach-clues` | Batch-preprocesses positional cues / Coach Chat clues across all mistakes |
+| | `GET /api/mistakes/preprocess-coach-clues/status` | Live status of background Coach Chat clue batching |
 | | `DELETE /api/mistakes/:id` | Removes a mistake card |
-| **Progress** | `GET /api/progress`, `PATCH /api/progress/settings` | Elo timelines, accuracy trend, opening breakdown, recommendations |
+| **Progress** | `GET /api/progress`, `PATCH /api/progress/settings` | Elo timelines, accuracy trend, Opening Practice Tracker, recommendations |
 | **Chess.com** | `POST /api/chesscom/connect`, `/sync`, `/disconnect` | Account linking & incremental monthly archive caching |
 | | `GET /api/chesscom/games`, `/games/:id`, `/report` | Imported games and White/Black opening report |
 | | `POST /api/chesscom/analyze-game/:id` | Single-game Stockfish opening analysis |
 | | `GET /api/chesscom/analyze-batch` (SSE) | Live-streaming batch Stockfish scanner with progress & mistake extraction |
-| **Coach** | `GET /api/coach` | White/Black leak breakdowns, telemetry, auto-tracked plan, check-ins |
+| **Coach** | `GET /api/coach` | Accuracy/blunder telemetry, White/Black leak breakdowns, auto-tracked plan, check-ins |
 | | `POST /api/coach/generate-plan`, `/checkin`, `/tasks/:id/toggle` | Plan lifecycle, check-in journal, manual task override |
 | **Coach Chat** | `GET /api/coach-chat`, `POST /api/coach-chat/config` | Provider status (`agy` / `gemini_api`) and chat history |
 | | `POST /api/coach-chat/message`, `DELETE /api/coach-chat` | Multi-turn context-aware chat & clear history |
+| | `POST /api/coach-chat/ask-position` | Stateless per-puzzle Q&A powering the inline Mistakes window Coach Chat |
 
 ---
 
@@ -186,23 +198,26 @@ opening-trainer/
 │   │   ├── index.ts            # Express server, static serving, graceful shutdown
 │   │   ├── types.ts            # Shared backend domain types
 │   │   ├── engine/             # uciClient.ts, enginePool.ts
-│   │   ├── openings/           # catalog.ts (20 curated openings)
-│   │   ├── analysis/           # classifier.ts, explainer.ts, whyMove.ts
+│   │   ├── openings/           # catalog.ts, gmBlackCatalog.ts (129 lines), practiceStats.ts
+│   │   ├── repertoire/         # variations.ts (catalog siblings + Stockfish sidelines + SM-2)
+│   │   ├── analysis/           # classifier.ts, explainer.ts, whyMove.ts, positionalCue.ts
 │   │   ├── rating/             # elo.ts
 │   │   ├── srs/                # sm2.ts
 │   │   ├── chesscom/           # client.ts, analyzer.ts
-│   │   ├── coach/              # coachEngine.ts, geminiChat.ts
+│   │   ├── coach/              # coachEngine.ts, geminiChat.ts, coachPositionalClues.ts
 │   │   ├── storage/            # store.ts (atomic JSON persistence)
 │   │   ├── routes/             # Express route handlers
-│   │   └── server.test.ts      # Unit + live Stockfish integration tests
+│   │   └── **/*.test.ts        # Unit + live Stockfish integration tests (12 tests)
 │   └── data/                   # [GIT-IGNORED] Local user data & secrets
 └── client/
     └── src/
-        ├── App.tsx             # Navigation shell, history stack, Stop All modal
+        ├── App.tsx             # Navigation shell, history stack, Fix Queue, Changelog (i), Keys (Q)
         ├── api/client.ts       # Typed REST client
-        ├── utils/whyBadHint.ts # Non-spoiler mistake text-hint analyzer
+        ├── data/changelog.ts   # Version release notes displayed in top-right (i) modal
+        ├── utils/              # whyBadHint.ts, coachFixQueue.ts
         └── components/         # ChessBoard, pieces, EvalBar, EvalChart, OpeningBrowser,
-                                # TrainingArena, HintCard, WhyMoveButton, MistakeTrainer,
+                                # TrainingArena, RepertoireVariationsPanel, CoachFixQueueBar,
+                                # HintCard, WhyMoveButton, MistakeTrainer, MistakeMoveChat,
                                 # ProgressDashboard, ChessComHub, CoachTab, CoachChatTab
 ```
 
@@ -210,7 +225,7 @@ opening-trainer/
 
 ## 7. Security & Privacy Model
 
-- **Zero Personal Data in Git:** `server/data/` (containing Chess.com profiles, imported games, saved mistakes, Elo history, coach journals, chat transcripts, and any optional Gemini API key) is explicitly ignored in `.gitignore`.
+- **Zero Personal Data in Git:** `server/data/` (containing Chess.com profiles, imported games, saved mistakes, repertoire schedules, attempt stats, Elo history, coach journals, chat transcripts, and any optional Gemini API key) is explicitly ignored in `.gitignore`.
 - **No Cloud Backend:** The app runs solely on `localhost`. Outbound calls go only to:
   1. `api.chess.com/pub/` (public, read-only, no credentials) when the user explicitly syncs.
   2. Local `agy` CLI (using the user's existing local Antigravity login) or `generativelanguage.googleapis.com` (only if the user configures a Gemini API key).

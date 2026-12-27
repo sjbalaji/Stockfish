@@ -15,15 +15,37 @@ export interface ChangelogRelease {
   entries: ChangelogEntry[];
 }
 
-export const CURRENT_VERSION = 'v0.2';
-export const LAST_RELEASE_TAG = 'v0.1';
+export const CURRENT_VERSION = 'v0.2.1';
+export const LAST_RELEASE_TAG = 'v0.2';
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: 'v0.2.1',
+    previousVersion: 'v0.2',
+    date: 'Dec 27, 2026',
+    badge: 'New since v0.2',
+    summary:
+      'GitHub-ready documentation, CI test workflow, portable macOS app launcher, and synced package version metadata.',
+    entries: [
+      {
+        category: 'Coach',
+        title: 'Updated README & Architecture Docs for v0.2.1',
+        detail:
+          'Documented all 129 openings (118 GM Black), Adaptive Variations, Stitched Coach Fix Queue, Accuracy & Blunder Control, Practice Tracker, Inline Mistake Chat, S Positional Cues, and full keyboard shortcuts.',
+      },
+      {
+        category: 'Shortcuts',
+        title: 'Portable macOS App Launcher & GitHub Actions CI',
+        detail:
+          'Replaced the hardcoded macOS launcher fallback path with a friendly setup prompt and added a GitHub Actions CI workflow running Stockfish build, TypeScript/Vite build, and all automated tests.',
+      },
+    ],
+  },
   {
     version: 'v0.2',
     previousVersion: 'v0.1',
     date: 'Dec 26, 2026',
-    badge: 'New since v0.1',
+    badge: 'Major Update',
     summary:
       'Major coaching, variation training, accuracy/blunder control, and mistake-drill ergonomics upgrade.',
     entries: [

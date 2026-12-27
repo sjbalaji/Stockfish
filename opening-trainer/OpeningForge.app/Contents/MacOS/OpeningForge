@@ -15,7 +15,8 @@ elif [[ -n "${OPENINGFORGE_DIR:-}" && -f "$OPENINGFORGE_DIR/server/dist/index.js
 elif [[ -f "$CONFIG_FILE" ]]; then
   PROJECT_DIR="$(cat "$CONFIG_FILE")"
 else
-  PROJECT_DIR="${HOME}/chess-trainer/Stockfish/opening-trainer"
+  osascript -e 'display dialog "OpeningForge could not locate its project folder.\n\nRun `cd opening-trainer && make mac-app` once in Terminal to register the install path." buttons {"OK"} default button 1 with icon caution with title "OpeningForge Setup Needed"' || true
+  exit 1
 fi
 
 PORT="${PORT:-3001}"
