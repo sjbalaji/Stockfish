@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { buildOpeningReport } from '../chesscom/analyzer.js';
+import { buildOpeningPracticeStats } from '../openings/practiceStats.js';
 import { isCardDue } from '../srs/sm2.js';
 import { store } from '../storage/store.js';
 
@@ -67,6 +68,7 @@ progressRouter.get('/', (_req, res) => {
   const now = new Date();
   const dueMistakes = mistakes.filter((m) => isCardDue(m, now)).length;
   const masteredMistakes = mistakes.filter((m) => m.repetitions >= 3).length;
+  const practiceSummary = buildOpeningPracticeStats(store.getOpeningAttempts(), localGames);
 
   res.json({
     settings,
@@ -81,6 +83,9 @@ progressRouter.get('/', (_req, res) => {
       totalMistakes: mistakes.length,
       dueMistakes,
       masteredMistakes,
+      uniqueOpeningsTried: practiceSummary.uniqueOpeningsTried,
+      totalOpeningTries: practiceSummary.totalOpeningTries,
+      totalPerfectRuns: practiceSummary.totalPerfectRuns,
       trainingStartedAt: ccProfile?.trainingStartedAt ?? settings.trainingStartedAt,
     },
     chessComProfile: ccProfile,
@@ -88,6 +93,7 @@ progressRouter.get('/', (_req, res) => {
     chessComTimelines,
     accuracyTimeline: recentAnalyzedAccuracies.slice(-60),
     openingStats,
+    openingPracticeStats: practiceSummary.stats,
     recommendations,
     recentLocalGames: localGames.slice(0, 25),
   });

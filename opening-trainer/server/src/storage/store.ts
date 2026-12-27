@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { normalizeFenForDedup } from '../srs/sm2.js';
+import { buildPositionalCue } from '../analysis/positionalCue.js';
 import type {
   ChessComGameRecord,
   ChessComProfile,
@@ -11,6 +12,8 @@ import type {
   EloSnapshot,
   LocalGameRecord,
   MistakeCard,
+  OpeningAttemptRecord,
+  RepertoireVariation,
   TrainerSettings,
 } from '../types.js';
 
@@ -100,12 +103,14 @@ export const store = {
     );
 
     const nowIso = new Date().toISOString();
+    const positionalCue = input.positionalCue ?? buildPositionalCue(input);
 
     if (existingIdx >= 0) {
       const existing = cards[existingIdx];
       const updated: MistakeCard = {
         ...existing,
         ...input,
+        positionalCue,
         normalizedFen,
         // Make it due immediately again if the user blundered this same position again
         repetitions: 0,
@@ -119,6 +124,7 @@ export const store = {
 
     const card: MistakeCard = {
       ...input,
+      positionalCue,
       id: crypto.randomUUID(),
       normalizedFen,
       repetitions: 0,
@@ -231,5 +237,158 @@ export const store = {
 
   clearCoachChat(): void {
     writeJsonAtomic('coachChat.json', []);
+  },
+
+  // --- Opening Repertoire Variations (Spaced Repetition) ---
+  getRepertoire(): RepertoireVariation[] {
+    return readJson<RepertoireVariation[]>('repertoire.json', []);
+  },
+
+  saveRepertoire(items: RepertoireVariation[]): void {
+    writeJsonAtomic('repertoire.json', items);
+  },
+
+  upsertRepertoireVariation(
+    input: Omit<
+      RepertoireVariation,
+      | 'id'
+      | 'repetitions'
+      | 'intervalDays'
+      | 'easeFactor'
+      | 'nextReviewAt'
+      | 'lastReviewedAt'
+      | 'timesPlayed'
+      | 'timesPassed'
+      | 'bestAccuracy'
+      | 'createdAt'
+    > & {
+      nextReviewAt?: string;
+      intervalDays?: number;
+      repetitions?: number;
+      timesPlayed?: number;
+      timesPassed?: number;
+      bestAccuracy?: number;
+    },
+  ): RepertoireVariation {
+    const items = this.getRepertoire();
+    const moveKey = input.moves.map((m) => m.uci).join(' ');
+    const existingIdx = items.findIndex(
+      (v) =>
+        v.playerColor === input.playerColor &&
+        ((v.parentOpeningId === input.parentOpeningId && v.variationName === input.variationName) ||
+          v.moves.map((m) => m.uci).join(' ') === moveKey),
+    );
+
+    const nowIso = new Date().toISOString();
+
+    if (existingIdx >= 0) {
+      const existing = items[existingIdx];
+      const updated: RepertoireVariation = {
+        ...existing,
+        ...input,
+        id: existing.id,
+        repetitions: input.repetitions ?? existing.repetitions,
+        intervalDays: input.intervalDays ?? existing.intervalDays,
+        easeFactor: existing.easeFactor,
+        nextReviewAt: input.nextReviewAt ?? existing.nextReviewAt,
+        timesPlayed: input.timesPlayed ?? existing.timesPlayed,
+        timesPassed: input.timesPassed ?? existing.timesPassed,
+        bestAccuracy: Math.max(existing.bestAccuracy, input.bestAccuracy ?? 0),
+        createdAt: existing.createdAt,
+      };
+      items[existingIdx] = updated;
+      this.saveRepertoire(items);
+      return updated;
+    }
+
+    const created: RepertoireVariation = {
+      id: crypto.randomUUID(),
+      parentOpeningId: input.parentOpeningId,
+      openingName: input.openingName,
+      variationName: input.variationName,
+      eco: input.eco,
+      playerColor: input.playerColor,
+      source: input.source,
+      catalogOpeningId: input.catalogOpeningId,
+      branchPly: input.branchPly,
+      triggerMoveSan: input.triggerMoveSan,
+      triggerMoveUci: input.triggerMoveUci,
+      whyOpponentPlaysIt: input.whyOpponentPlaysIt,
+      moves: input.moves,
+      repetitions: input.repetitions ?? 0,
+      intervalDays: input.intervalDays ?? 0,
+      easeFactor: 2.5,
+      nextReviewAt: input.nextReviewAt ?? nowIso,
+      timesPlayed: input.timesPlayed ?? 0,
+      timesPassed: input.timesPassed ?? 0,
+      bestAccuracy: input.bestAccuracy ?? 0,
+      createdAt: nowIso,
+    };
+    items.unshift(created);
+    this.saveRepertoire(items);
+    return created;
+  },
+
+  updateRepertoireVariation(variation: RepertoireVariation): RepertoireVariation {
+    const items = this.getRepertoire();
+    const idx = items.findIndex((v) => v.id === variation.id);
+    if (idx >= 0) {
+      items[idx] = variation;
+      this.saveRepertoire(items);
+    }
+    return variation;
+  },
+
+  deleteRepertoireVariation(id: string): boolean {
+    const items = this.getRepertoire();
+    const filtered = items.filter((v) => v.id !== id);
+    if (filtered.length === items.length) return false;
+    this.saveRepertoire(filtered);
+    return true;
+  },
+
+  // --- Opening Practice Attempts (Tried vs Perfect) ---
+  getOpeningAttempts(): OpeningAttemptRecord[] {
+    return readJson<OpeningAttemptRecord[]>('openingAttempts.json', []);
+  },
+
+  upsertOpeningAttempt(input: {
+    sessionId: string;
+    openingId: string;
+    playerColor: 'w' | 'b';
+    perfect: boolean;
+    source: 'drill' | 'variation' | 'play';
+    createdAt?: string;
+  }): OpeningAttemptRecord {
+    const list = this.getOpeningAttempts();
+    const nowIso = new Date().toISOString();
+    const idx = list.findIndex((a) => a.sessionId === input.sessionId);
+
+    if (idx >= 0) {
+      const existing = list[idx];
+      const updated: OpeningAttemptRecord = {
+        ...existing,
+        openingId: input.openingId,
+        playerColor: input.playerColor,
+        perfect: existing.perfect || input.perfect,
+        updatedAt: nowIso,
+      };
+      list[idx] = updated;
+      writeJsonAtomic('openingAttempts.json', list.slice(0, 5000));
+      return updated;
+    }
+
+    const created: OpeningAttemptRecord = {
+      sessionId: input.sessionId,
+      openingId: input.openingId,
+      playerColor: input.playerColor,
+      perfect: input.perfect,
+      source: input.source,
+      createdAt: input.createdAt ?? nowIso,
+      updatedAt: nowIso,
+    };
+    list.unshift(created);
+    writeJsonAtomic('openingAttempts.json', list.slice(0, 5000));
+    return created;
   },
 };

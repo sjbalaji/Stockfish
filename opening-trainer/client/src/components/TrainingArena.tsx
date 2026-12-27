@@ -18,12 +18,19 @@ import {
   Sparkles,
   ExternalLink,
   ArrowLeft,
+  ArrowRight,
+  ListChecks,
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard';
 import { EvalBar, formatEvalLabel } from './EvalBar';
 import { EvalChart } from './EvalChart';
 import { WhyMoveButton } from './WhyMoveButton';
 import { HintCard } from './HintCard';
+import {
+  RepertoireVariationsPanel,
+  intervalChoiceToMinutes,
+  type RetestIntervalChoice,
+} from './RepertoireVariationsPanel';
 import { api } from '../api/client';
 import type {
   BoardArrow,
@@ -37,6 +44,7 @@ import type {
   OpeningWithStats,
   OpponentStrengthPreset,
   PlayerColor,
+  RepertoireVariation,
 } from '../types';
 import type { LaunchConfig } from './OpeningBrowser';
 
@@ -53,15 +61,29 @@ export interface ReviewSessionInput {
   externalUrl?: string;
 }
 
+export interface VariationLaunchInput {
+  variation: RepertoireVariation;
+  blindRetest: boolean;
+  surprise?: boolean;
+  nonce: number;
+}
+
 interface TrainingArenaProps {
   isVisible: boolean;
+  openings: OpeningWithStats[];
   launchConfig: LaunchConfig | null;
   reviewInput: ReviewSessionInput | null;
+  variationLaunch?: VariationLaunchInput | null;
   opponentPresets: OpponentStrengthPreset[];
   backLabel?: string | null;
   onGoBack?: () => void;
   onBoardContextChange?: (ctx: CoachChatBoardContext | null) => void;
   onDataChanged: () => void;
+  onRepertoireChanged?: () => void;
+  onDrillFinished?: (info: { openingId: string; variationId?: string; playerColor: PlayerColor }) => void;
+  coachFixQueueCount?: number;
+  coachFixQueueActive?: boolean;
+  onStartCoachFixQueue?: () => void;
   onGoToOpenings: () => void;
 }
 
@@ -93,16 +115,37 @@ function buildFenTimeline(movesUci: string[]): { fens: string[]; sans: string[] 
 
 export const TrainingArena: React.FC<TrainingArenaProps> = ({
   isVisible,
+  openings,
   launchConfig,
   reviewInput,
+  variationLaunch,
   opponentPresets,
   backLabel,
   onGoBack,
   onBoardContextChange,
   onDataChanged,
+  onRepertoireChanged,
+  onDrillFinished,
+  coachFixQueueCount = 0,
+  coachFixQueueActive = false,
+  onStartCoachFixQueue,
   onGoToOpenings,
 }) => {
   const [opening, setOpening] = useState<OpeningWithStats | null>(launchConfig?.opening ?? null);
+  const [parentOpeningId, setParentOpeningId] = useState<string | null>(
+    launchConfig?.opening.id ?? null,
+  );
+  const [activeVariation, setActiveVariation] = useState<{
+    variation: RepertoireVariation;
+    isBlindRetest: boolean;
+    surprise: boolean;
+    hadMistake: boolean;
+    resultRecorded?: { passed: boolean; nextReviewLabel: string };
+  } | null>(null);
+  const [retestIntervalChoice, setRetestIntervalChoice] = useState<RetestIntervalChoice>('sm2');
+  const [startVariationAtBranch, setStartVariationAtBranch] = useState(false);
+  const [repertoireRefreshSignal, setRepertoireRefreshSignal] = useState(0);
+  const [savedSiblingVariations, setSavedSiblingVariations] = useState<RepertoireVariation[]>([]);
   const [playerColor, setPlayerColor] = useState<PlayerColor>(
     reviewInput?.playerColor ?? launchConfig?.playerColor ?? 'w',
   );
@@ -154,12 +197,19 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
   } | null>(null);
 
   const sessionNonceRef = useRef(0);
+  const sessionAttemptIdRef = useRef<string>('');
+  const sessionAttemptRecordedRef = useRef<boolean>(false);
+  const sessionPerfectRecordedRef = useRef<boolean>(false);
+  const hadDrillDeviationRef = useRef<boolean>(false);
+  const [perfectRunAchieved, setPerfectRunAchieved] = useState(false);
 
   // Initialize from Review Input (e.g. opened from Chess.com Hub or Game History)
   useEffect(() => {
     if (!reviewInput) return;
     sessionNonceRef.current += 1;
     setOpening(null);
+    setParentOpeningId(null);
+    setActiveVariation(null);
     setPlayerColor(reviewInput.playerColor);
     setOrientation(reviewInput.playerColor);
     setMode('play');
@@ -200,9 +250,26 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [launchConfig]);
 
+  // Initialize from external Variation Retest launch (e.g. Coach Tab or Top Banner)
+  useEffect(() => {
+    if (!variationLaunch) return;
+    launchVariationSession(variationLaunch.variation, {
+      blindRetest: variationLaunch.blindRetest,
+      surprise: variationLaunch.surprise,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [variationLaunch]);
+
   const startNewSession = (cfg: LaunchConfig) => {
     const nonce = ++sessionNonceRef.current;
+    sessionAttemptIdRef.current = `drill:${cfg.opening.id}:${Date.now()}:${nonce}`;
+    sessionAttemptRecordedRef.current = false;
+    sessionPerfectRecordedRef.current = false;
+    hadDrillDeviationRef.current = false;
+    setPerfectRunAchieved(false);
     setOpening(cfg.opening);
+    setParentOpeningId(cfg.opening.id);
+    setActiveVariation(null);
     setPlayerColor(cfg.playerColor);
     setOrientation(cfg.playerColor);
     setMode(cfg.mode);
@@ -239,6 +306,123 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
     }
   };
 
+  const launchVariationSession = (
+    variation: RepertoireVariation,
+    options: { blindRetest: boolean; surprise?: boolean },
+  ) => {
+    const nonce = ++sessionNonceRef.current;
+    const syntheticOpening: OpeningWithStats = {
+      id: variation.catalogOpeningId ?? variation.parentOpeningId,
+      name: variation.openingName,
+      variation: variation.variationName,
+      eco: variation.eco ?? '',
+      recommendedSide: variation.playerColor,
+      category: 'e4',
+      difficulty: 'intermediate',
+      summary: variation.whyOpponentPlaysIt,
+      keyIdeasWhite: [],
+      keyIdeasBlack: [],
+      commonTraps: [],
+      tabiyaPly: variation.branchPly,
+      moves: variation.moves,
+      stats: {
+        localSessions: variation.timesPlayed,
+        triedCount: variation.timesPlayed,
+        perfectCount: variation.timesPassed,
+        avgLocalAccuracy: variation.bestAccuracy || null,
+        chessComGames: 0,
+        chessComWinRate: null,
+        savedMistakes: 0,
+      },
+    };
+
+    sessionAttemptIdRef.current = `variation:${variation.id}:${Date.now()}:${nonce}`;
+    sessionAttemptRecordedRef.current = false;
+    sessionPerfectRecordedRef.current = false;
+    hadDrillDeviationRef.current = false;
+    setPerfectRunAchieved(false);
+
+    setOpening(syntheticOpening);
+    setParentOpeningId(variation.parentOpeningId);
+    setActiveVariation({
+      variation,
+      isBlindRetest: options.blindRetest,
+      surprise: Boolean(options.surprise),
+      hadMistake: false,
+    });
+    setPlayerColor(variation.playerColor);
+    setOrientation(variation.playerColor);
+    setMode('drill');
+    setFeedbackMode(options.blindRetest ? 'test' : 'coach');
+    setStayInBook(true);
+    setEvaluations({});
+    setHintArrow(null);
+    setHintComparison(null);
+    setPvPreview(null);
+    setUsedHintsOrUndo(false);
+    setDrillCompleted(false);
+    setDrillDeviationMsg(null);
+    setReviewMeta(null);
+
+    const startPly =
+      startVariationAtBranch && variation.branchPly > 0
+        ? Math.min(variation.branchPly, Math.max(0, variation.moves.length - 2))
+        : 0;
+    const initialMoves = variation.moves.slice(0, startPly).map((m) => m.uci);
+    setMovesUci(initialMoves);
+    setViewPly(initialMoves.length);
+    setStatusMessage(
+      options.blindRetest
+        ? options.surprise
+          ? `Surprise Blind Retest (${variation.openingName}): Watch for the opponent's sideline and play your response!`
+          : `Blind Retest: ${variation.openingName} — ${variation.variationName}. Prove you remember the line!`
+        : `Variation Drill: ${variation.openingName} — ${variation.variationName}. ${variation.whyOpponentPlaysIt}`,
+    );
+
+    const { fens } = buildFenTimeline(initialMoves);
+    const currentFen = fens[fens.length - 1];
+    const chess = new Chess(currentFen);
+    if (chess.turn() !== variation.playerColor && !chess.isGameOver()) {
+      void triggerOpponentReply(
+        initialMoves,
+        currentFen,
+        'drill',
+        syntheticOpening,
+        opponentPresetId,
+        true,
+        nonce,
+      );
+    }
+  };
+
+  const recordActiveVariationOutcome = async (
+    passed: boolean,
+    usedHintFlag: boolean,
+  ) => {
+    if (!activeVariation || activeVariation.resultRecorded) return;
+    try {
+      const res = await api.recordVariationResult(activeVariation.variation.id, {
+        passed,
+        usedHint: usedHintFlag,
+        accuracy: passed ? (usedHintFlag ? 88 : 100) : 55,
+        retestDelayMinutes: intervalChoiceToMinutes(retestIntervalChoice),
+      });
+      setActiveVariation((prev) =>
+        prev
+          ? {
+              ...prev,
+              variation: res.variation,
+              resultRecorded: { passed, nextReviewLabel: res.nextReviewLabel },
+            }
+          : null,
+      );
+      setRepertoireRefreshSignal((n) => n + 1);
+      onRepertoireChanged?.();
+    } catch {
+      // non-fatal
+    }
+  };
+
   // Keyboard navigation: Left/Right arrows step moves (or refutation preview), Home/End jump to start/latest
   useEffect(() => {
     if (!isVisible) return;
@@ -264,7 +448,11 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
           setPvPreview((prev) =>
             prev ? { ...prev, step: Math.min(prev.pvUci.length, prev.step + 1) } : null,
           );
-        } else if (e.key === 'Escape') {
+        } else if (
+          e.key === 'Escape' ||
+          (e.key.toLowerCase() === 'w' && pvPreview.kind === 'refutation') ||
+          (e.key.toLowerCase() === 'b' && pvPreview.kind === 'best')
+        ) {
           e.preventDefault();
           setPvPreview(null);
         }
@@ -291,6 +479,28 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
         } else {
           void handleHint();
         }
+      } else if (e.key.toLowerCase() === 'w' && feedbackMode !== 'test') {
+        const currentEv = evaluations[viewPly];
+        if (currentEv && currentEv.refutationPvUci.length > 0) {
+          e.preventDefault();
+          openPvPreview('refutation', currentEv);
+        }
+      } else if (e.key.toLowerCase() === 'b' && feedbackMode !== 'test') {
+        const currentEv = evaluations[viewPly];
+        if (currentEv && currentEv.bestPvUci.length > 0) {
+          e.preventDefault();
+          openPvPreview('best', currentEv);
+        } else if (hintComparison && hintComparison.bestPvUci.length > 0) {
+          e.preventDefault();
+          setPvPreview({
+            kind: 'best',
+            label: `Best Line: ${hintComparison.bestMoveSan}`,
+            baseFen: hintComparison.fen,
+            pvUci: hintComparison.bestPvUci,
+            pvSan: hintComparison.bestPvSan,
+            step: 1,
+          });
+        }
       } else if (e.key.toLowerCase() === 'r' && feedbackMode !== 'review' && !engineThinking) {
         e.preventDefault();
         if (drillCompleted && launchConfig) {
@@ -298,13 +508,16 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
         } else if (movesUci.length > 0) {
           handleRetryLastUserMove();
         }
+      } else if (e.key.toLowerCase() === 'v' && feedbackMode !== 'review' && !engineThinking) {
+        e.preventDefault();
+        handleNextVariant();
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isVisible, pvPreview, movesUci.length, feedbackMode, viewPly, engineThinking, analyzingMove, hintComparison, hintArrow, drillCompleted, launchConfig]);
+  }, [isVisible, pvPreview, movesUci.length, feedbackMode, viewPly, evaluations, engineThinking, analyzingMove, hintComparison, hintArrow, drillCompleted, launchConfig, opening, activeVariation, savedSiblingVariations, openings]);
 
   const { fens, sans } = useMemo(() => buildFenTimeline(movesUci), [movesUci]);
   const liveFen = fens[fens.length - 1];
@@ -455,7 +668,11 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
         setDrillCompleted(true);
         setStatusMessage(`Line complete! Ready to keep playing vs Stockfish from here?`);
       } else {
-        setStatusMessage(`Opponent played ${bookMove.san} — ${bookMove.comment}`);
+        setStatusMessage(
+          activeVariation?.isBlindRetest
+            ? `Opponent played ${bookMove.san}. Your turn!`
+            : `Opponent played ${bookMove.san} — ${bookMove.comment}`,
+        );
       }
       return;
     }
@@ -530,6 +747,20 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
     setHintComparison(null);
     setDrillDeviationMsg(null);
 
+    // Record that the user tried this opening once per session (on first move)
+    if (opening && !activeVariation && !sessionAttemptRecordedRef.current && sessionAttemptIdRef.current) {
+      sessionAttemptRecordedRef.current = true;
+      void api
+        .recordOpeningAttempt(opening.id, {
+          sessionId: sessionAttemptIdRef.current,
+          playerColor,
+          perfect: false,
+          source: mode === 'drill' ? 'drill' : 'play',
+        })
+        .then(() => onDataChanged())
+        .catch(() => {});
+    }
+
     // GUIDED DRILL CHECK
     if (mode === 'drill' && opening && movesBefore.length < opening.moves.length) {
       const expected = opening.moves[movesBefore.length];
@@ -578,6 +809,7 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
         return;
       } else {
         // Off-book deviation in drill -> evaluate with Stockfish so user learns WHY!
+        hadDrillDeviationRef.current = true;
         setMovesUci(nextMoves);
         setViewPly(ply);
         setAnalyzingMove(true);
@@ -593,6 +825,13 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
           });
           if (sessionNonceRef.current !== nonce) return;
           setEvaluations((prev) => ({ ...prev, [ply]: evaluation }));
+          if (
+            activeVariation &&
+            evaluation.classification !== 'book' &&
+            evaluation.classification !== 'best'
+          ) {
+            setActiveVariation((prev) => (prev ? { ...prev, hadMistake: true } : null));
+          }
           setDrillDeviationMsg(
             `Expected book move: ${expected.san} (${expected.comment}). Your move ${applied.san} was rated "${evaluation.classification}". Retry to learn the book move, or switch to live Stockfish play!`,
           );
@@ -867,6 +1106,182 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
     }
   };
 
+  // Automatically record SM-2 spaced-repetition outcome when a saved variation drill/retest finishes,
+  // and record Perfect Run for regular opening drills when completed cleanly without hints/deviations.
+  useEffect(() => {
+    if (!drillCompleted) return;
+    if (activeVariation && !activeVariation.resultRecorded) {
+      const isClean = !activeVariation.hadMistake && !usedHintsOrUndo;
+      if (isClean) setPerfectRunAchieved(true);
+      void recordActiveVariationOutcome(!activeVariation.hadMistake, usedHintsOrUndo);
+      onDrillFinished?.({
+        openingId: activeVariation.variation.parentOpeningId,
+        variationId: activeVariation.variation.id,
+        playerColor: activeVariation.variation.playerColor,
+      });
+      return;
+    }
+    if (
+      opening &&
+      !activeVariation &&
+      !sessionPerfectRecordedRef.current &&
+      sessionAttemptIdRef.current
+    ) {
+      sessionPerfectRecordedRef.current = true;
+      const isPerfect = !hadDrillDeviationRef.current && !usedHintsOrUndo;
+      setPerfectRunAchieved(isPerfect);
+      onDrillFinished?.({
+        openingId: opening.id,
+        playerColor,
+      });
+      void api
+        .recordOpeningAttempt(opening.id, {
+          sessionId: sessionAttemptIdRef.current,
+          playerColor,
+          perfect: isPerfect,
+          source: 'drill',
+        })
+        .then(() => onDataChanged())
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drillCompleted, activeVariation, opening, playerColor, usedHintsOrUndo]);
+
+  // Track main-line accuracy in Coach Mode so variations auto-unlock once user plays accurately
+  const mainLineStats = useMemo(() => {
+    const playerEvals = Object.values(evaluations).filter(
+      (e) => e.playerColor === playerColor && e.ply <= movesUci.length,
+    );
+    const accurateCount = playerEvals.filter(
+      (e) =>
+        e.classification === 'book' ||
+        e.classification === 'best' ||
+        e.classification === 'good',
+    ).length;
+    const majorErrorCount = playerEvals.filter(
+      (e) => e.classification === 'mistake' || e.classification === 'blunder',
+    ).length;
+    const mastered =
+      Boolean(opening) &&
+      ((drillCompleted && majorErrorCount === 0) ||
+        (accurateCount >= 3 && majorErrorCount === 0));
+    return { accurateCount, majorErrorCount, mastered };
+  }, [evaluations, movesUci.length, playerColor, opening, drillCompleted]);
+
+  // Build ordered cycle of sibling variants for the current opening (catalog variations + saved sidelines)
+  const variantNav = useMemo(() => {
+    if (!opening) return { items: [], currentIdx: -1, next: null };
+
+    type VariantItem =
+      | { key: string; label: string; kind: 'catalog'; opening: OpeningWithStats }
+      | { key: string; label: string; kind: 'repertoire'; variation: RepertoireVariation };
+
+    const items: VariantItem[] = [];
+    const seenCatalogIds = new Set<string>();
+    const seenMoveKeys = new Set<string>();
+
+    // 1. If actively drilling a saved variation and there are multiple saved variations, prioritize them first
+    if (activeVariation && savedSiblingVariations.length > 0) {
+      for (const v of savedSiblingVariations) {
+        const mk = v.moves.map((m) => m.uci).join(' ');
+        if (seenMoveKeys.has(mk)) continue;
+        seenMoveKeys.add(mk);
+        items.push({
+          key: `rep:${v.id}`,
+          label: v.variationName,
+          kind: 'repertoire',
+          variation: v,
+        });
+      }
+    }
+
+    // 2. All catalog openings sharing the same opening family name (e.g. Sicilian Defense, Italian Game, Caro-Kann)
+    const familyName = opening.name.toLowerCase();
+    const sameFamilyCatalog = openings.filter((o) => o.name.toLowerCase() === familyName);
+    for (const o of sameFamilyCatalog) {
+      if (seenCatalogIds.has(o.id)) continue;
+      const mk = o.moves.map((m) => m.uci).join(' ');
+      if (seenMoveKeys.has(mk) && o.id !== opening.id) continue;
+      seenCatalogIds.add(o.id);
+      seenMoveKeys.add(mk);
+      items.push({
+        key: `cat:${o.id}`,
+        label: o.variation,
+        kind: 'catalog',
+        opening: o,
+      });
+    }
+
+    // 3. Any saved sidelines (e.g. Stockfish sidelines) for this opening not already in the list
+    if (!activeVariation) {
+      for (const v of savedSiblingVariations) {
+        const mk = v.moves.map((m) => m.uci).join(' ');
+        if (seenMoveKeys.has(mk)) continue;
+        seenMoveKeys.add(mk);
+        items.push({
+          key: `rep:${v.id}`,
+          label: v.variationName,
+          kind: 'repertoire',
+          variation: v,
+        });
+      }
+    }
+
+    // 4. Fallback: if this opening only has 1 entry under its exact name, include closely related lines sharing first 2 plies
+    if (items.length <= 1 && opening.moves.length >= 2) {
+      const p0 = opening.moves[0].uci;
+      const p1 = opening.moves[1].uci;
+      const related = openings.filter(
+        (o) =>
+          !seenCatalogIds.has(o.id) &&
+          o.moves.length >= 2 &&
+          o.moves[0].uci === p0 &&
+          o.moves[1].uci === p1 &&
+          o.recommendedSide === opening.recommendedSide,
+      );
+      for (const o of related.slice(0, 8)) {
+        seenCatalogIds.add(o.id);
+        items.push({
+          key: `cat:${o.id}`,
+          label: `${o.name}: ${o.variation}`,
+          kind: 'catalog',
+          opening: o,
+        });
+      }
+    }
+
+    if (items.length <= 1) {
+      return { items, currentIdx: items.length === 1 ? 0 : -1, next: null };
+    }
+
+    const activeKey = activeVariation ? `rep:${activeVariation.variation.id}` : `cat:${opening.id}`;
+    const currentIdx = items.findIndex((it) => it.key === activeKey);
+    const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % items.length : 0;
+    const next = items[nextIdx] ?? null;
+
+    return { items, currentIdx, next };
+  }, [opening, activeVariation, savedSiblingVariations, openings]);
+
+  const handleNextVariant = () => {
+    const next = variantNav.next;
+    if (!next) return;
+    if (next.kind === 'repertoire') {
+      launchVariationSession(next.variation, {
+        blindRetest: activeVariation?.isBlindRetest ?? false,
+      });
+      return;
+    }
+    startNewSession({
+      opening: next.opening,
+      playerColor,
+      mode,
+      feedbackMode: feedbackMode === 'review' ? 'coach' : feedbackMode,
+      startAtTabiya: launchConfig?.startAtTabiya ?? false,
+      opponentPresetId,
+      stayInBook,
+    });
+  };
+
   // Waiting on opponent reply after a paused mistake?
   const waitingForContinue = useMemo(() => {
     if (feedbackMode !== 'coach' || !isAtLatest || engineThinking || analyzingMove || pvPreview) return false;
@@ -910,14 +1325,44 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
           <div>
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-base font-bold text-white">
-              {reviewMeta?.title ?? (opening ? `${opening.name} — ${opening.variation}` : 'Training Session')}
+              {reviewMeta?.title ??
+                (activeVariation?.surprise && movesUci.length <= activeVariation.variation.branchPly
+                  ? `${activeVariation.variation.openingName} — Surprise Variation Retest`
+                  : opening
+                    ? `${opening.name} — ${opening.variation}`
+                    : 'Training Session')}
             </span>
             <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700">
               {playerColor === 'w' ? '♔ Playing White' : '♚ Playing Black'}
             </span>
             <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 uppercase">
-              {feedbackMode === 'review' ? 'Review' : mode === 'drill' ? 'Guided Drill' : 'Play vs Stockfish'}
+              {feedbackMode === 'review'
+                ? 'Review'
+                : activeVariation?.isBlindRetest
+                  ? 'Blind Retest'
+                  : mode === 'drill'
+                    ? 'Guided Drill'
+                    : 'Play vs Stockfish'}
             </span>
+            {variantNav.items.length > 1 && variantNav.currentIdx >= 0 && feedbackMode !== 'review' && (
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                Variant {variantNav.currentIdx + 1} / {variantNav.items.length}
+              </span>
+            )}
+            {feedbackMode === 'coach' &&
+              !coachFixQueueActive &&
+              coachFixQueueCount > 0 &&
+              onStartCoachFixQueue && (
+                <button
+                  type="button"
+                  onClick={onStartCoachFixQueue}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 transition"
+                  title="Launch your stitched Coach Drill Fix Queue (opening leaks, mistakes & due retests)"
+                >
+                  <ListChecks className="w-3 h-3" />
+                  Coach Fix Queue ({coachFixQueueCount})
+                </button>
+              )}
           </div>
           {reviewMeta?.subtitle && (
             <div className="flex items-center gap-3 text-xs text-slate-400 mt-0.5">
@@ -1151,6 +1596,17 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
                     <RotateCcw className="w-3.5 h-3.5" />
                     Retry (R)
                   </button>
+                  {variantNav.next && (
+                    <button
+                      onClick={handleNextVariant}
+                      disabled={engineThinking}
+                      title={`Switch to next variant: ${variantNav.next.label} (Shortcut: V)`}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-500/40 text-xs font-semibold disabled:opacity-40"
+                    >
+                      <span>Next Variant (V)</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     onClick={() => finishAndReviewGame()}
                     disabled={movesUci.length === 0 || reviewingGame}
@@ -1267,14 +1723,50 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
           {/* Drill Completed Banner */}
           {drillCompleted && opening && (
             <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-xl p-4 space-y-2.5">
-              <div className="flex items-center gap-2 text-emerald-300 font-bold text-sm">
-                <CheckCircle2 className="w-5 h-5" />
-                Opening Line Completed!
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 text-emerald-300 font-bold text-sm">
+                  <CheckCircle2 className="w-5 h-5" />
+                  {activeVariation?.isBlindRetest
+                    ? activeVariation.hadMistake
+                      ? 'Variation Retest Finished (Needed Retry)'
+                      : 'Blind Retest Passed!'
+                    : 'Opening Line Completed!'}
+                </div>
+                {perfectRunAchieved && (
+                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40">
+                    ★ Perfect Run!
+                  </span>
+                )}
               </div>
+              {activeVariation?.resultRecorded && (
+                <div
+                  className={`text-xs font-semibold px-2.5 py-1.5 rounded-lg border ${
+                    activeVariation.resultRecorded.passed
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                  }`}
+                >
+                  Spaced Retest Scheduled: {activeVariation.resultRecorded.nextReviewLabel} (Streak:{' '}
+                  {activeVariation.variation.repetitions})
+                </div>
+              )}
               <p className="text-xs text-slate-300">
-                You reached the end of the curated {opening.name} ({opening.variation}) line. Now test your understanding in a live middlegame against Stockfish!
+                You reached the end of the curated {opening.name} ({opening.variation}) line.
+                {!activeVariation
+                  ? ' Add opponent variations below to expand your repertoire, or keep playing vs Stockfish!'
+                  : ' Now test another variation below or continue the middlegame against Stockfish!'}
               </p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {variantNav.next && (
+                  <button
+                    onClick={handleNextVariant}
+                    title={`Move to next variant: ${variantNav.next.label} (Shortcut: V)`}
+                    className="w-full py-2 px-3 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md"
+                  >
+                    <span>Next Variant: {variantNav.next.label} (V)</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     setDrillCompleted(false);
@@ -1301,7 +1793,14 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
                   Continue vs Stockfish
                 </button>
                 <button
-                  onClick={() => launchConfig && startNewSession(launchConfig)}
+                  onClick={() =>
+                    activeVariation
+                      ? launchVariationSession(activeVariation.variation, {
+                          blindRetest: activeVariation.isBlindRetest,
+                          surprise: activeVariation.surprise,
+                        })
+                      : launchConfig && startNewSession(launchConfig)
+                  }
                   className="py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs"
                 >
                   Drill Again
@@ -1418,20 +1917,22 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
                     {activeEval.refutationPvUci.length > 0 && (
                       <button
                         onClick={() => openPvPreview('refutation', activeEval)}
+                        title="Toggle refutation line (Shortcut: W)"
                         className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold"
                       >
                         <Play className="w-3.5 h-3.5" />
-                        Show Refutation
+                        Show Refutation (W)
                       </button>
                     )}
                     {activeEval.bestPvUci.length > 0 && (
                       <div className="inline-flex items-center gap-1">
                         <button
                           onClick={() => openPvPreview('best', activeEval)}
+                          title="Toggle best line on board (Shortcut: B)"
                           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold"
                         >
                           <Play className="w-3.5 h-3.5" />
-                          Show Best ({activeEval.bestMoveSan})
+                          Show Best ({activeEval.bestMoveSan}) (B)
                         </button>
                         <WhyMoveButton
                           fenBefore={activeEval.fenBefore}
@@ -1606,6 +2107,30 @@ export const TrainingArena: React.FC<TrainingArenaProps> = ({
               </div>
             )}
           </div>
+
+          {/* Opening Variations & Spaced Retest Panel (Coach Mode & Retest Mode) */}
+          {feedbackMode !== 'review' && (
+            <RepertoireVariationsPanel
+              opening={opening}
+              parentOpeningId={parentOpeningId}
+              playerColor={playerColor}
+              movesUci={movesUci}
+              mainLineAccurateCount={mainLineStats.accurateCount}
+              mainLineMastered={mainLineStats.mastered}
+              activeVariationId={activeVariation?.variation.id ?? null}
+              retestIntervalChoice={retestIntervalChoice}
+              onChangeRetestInterval={setRetestIntervalChoice}
+              startVariationAtBranch={startVariationAtBranch}
+              onChangeStartAtBranch={setStartVariationAtBranch}
+              refreshSignal={repertoireRefreshSignal}
+              onLaunchVariation={launchVariationSession}
+              onSavedVariationsChange={setSavedSiblingVariations}
+              onRepertoireChanged={() => {
+                setRepertoireRefreshSignal((n) => n + 1);
+                onRepertoireChanged?.();
+              }}
+            />
+          )}
         </div>
       </div>
     </div>

@@ -1,4 +1,6 @@
 import { Chess } from 'chess.js';
+import { explainWhyMove } from '../analysis/whyMove.js';
+import { GM_BLACK_OPENINGS, type CompactGmBlackDef } from './gmBlackCatalog.js';
 import type { Difficulty, OpeningCategory, OpeningLine, OpeningMove, PlayerColor } from '../types.js';
 
 interface RawOpeningDef {
@@ -9,6 +11,9 @@ interface RawOpeningDef {
   recommendedSide: PlayerColor;
   category: OpeningCategory;
   difficulty: Difficulty;
+  gmWinRate?: number;
+  gmTier?: 'elite' | 'high-win' | 'classic';
+  famousGMs?: string[];
   summary: string;
   keyIdeasWhite: string[];
   keyIdeasBlack: string[];
@@ -30,6 +35,43 @@ function compileMoves(line: Array<[string, string]>, openingId: string): Opening
       comment,
     };
   });
+}
+
+function compileCompactGmBlack(def: CompactGmBlackDef): OpeningLine {
+  const chess = new Chess();
+  const moves: OpeningMove[] = def.san.map((san, idx) => {
+    const fenBefore = chess.fen();
+    const move = chess.move(san);
+    if (!move) {
+      throw new Error(`Invalid GM Black book move "${san}" at ply ${idx + 1} in "${def.id}"`);
+    }
+    const uci = `${move.from}${move.to}${move.promotion ?? ''}`;
+    let comment = def.keyNotes?.[idx];
+    if (!comment) {
+      const rationale = explainWhyMove({ fenBefore, moveUci: uci });
+      comment = rationale.reasons[0] ?? `${rationale.headline}.`;
+    }
+    return { san: move.san, uci, comment };
+  });
+
+  return {
+    id: def.id,
+    name: def.name,
+    variation: def.variation,
+    eco: def.eco,
+    recommendedSide: 'b',
+    category: def.category,
+    difficulty: def.difficulty,
+    gmWinRate: def.gmWinRate,
+    gmTier: def.gmTier,
+    famousGMs: def.famousGMs,
+    summary: def.summary,
+    keyIdeasWhite: [def.whitePlan],
+    keyIdeasBlack: [def.blackPlan],
+    commonTraps: [def.trap],
+    tabiyaPly: Math.min(def.tabiyaPly, moves.length),
+    moves,
+  };
 }
 
 const RAW_OPENINGS: RawOpeningDef[] = [
@@ -790,7 +832,7 @@ const RAW_OPENINGS: RawOpeningDef[] = [
   },
 ];
 
-export const OPENING_CATALOG: OpeningLine[] = RAW_OPENINGS.map((raw) => ({
+const CORE_OPENINGS: OpeningLine[] = RAW_OPENINGS.map((raw) => ({
   id: raw.id,
   name: raw.name,
   variation: raw.variation,
@@ -798,6 +840,9 @@ export const OPENING_CATALOG: OpeningLine[] = RAW_OPENINGS.map((raw) => ({
   recommendedSide: raw.recommendedSide,
   category: raw.category,
   difficulty: raw.difficulty,
+  gmWinRate: raw.gmWinRate ?? (raw.recommendedSide === 'b' ? 54 : 56),
+  gmTier: raw.gmTier ?? 'elite',
+  famousGMs: raw.famousGMs ?? ['Magnus Carlsen', 'Garry Kasparov', 'Fabiano Caruana'],
   summary: raw.summary,
   keyIdeasWhite: raw.keyIdeasWhite,
   keyIdeasBlack: raw.keyIdeasBlack,
@@ -805,6 +850,11 @@ export const OPENING_CATALOG: OpeningLine[] = RAW_OPENINGS.map((raw) => ({
   tabiyaPly: raw.tabiyaPly,
   moves: compileMoves(raw.line, raw.id),
 }));
+
+export const OPENING_CATALOG: OpeningLine[] = [
+  ...CORE_OPENINGS,
+  ...GM_BLACK_OPENINGS.map(compileCompactGmBlack),
+];
 
 export function getOpeningById(id: string): OpeningLine | undefined {
   return OPENING_CATALOG.find((o) => o.id === id);

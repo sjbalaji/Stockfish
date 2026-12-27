@@ -13,19 +13,28 @@ import {
   ChevronRight,
   Flame,
   MessageSquareWarning,
+  Compass,
+  Loader2,
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard';
 import { WhyMoveButton } from './WhyMoveButton';
 import { HintCard } from './HintCard';
+import { MistakeMoveChat, renderInlineMarkdown } from './MistakeMoveChat';
 import { buildWhyBadTextHint } from '../utils/whyBadHint';
 import { api } from '../api/client';
 import type { BoardArrow, HintComparison, MistakeCard } from '../types';
 
 interface MistakeTrainerProps {
   onDataChanged: () => void;
+  focusMistake?: { id: string; nonce: number } | null;
+  onMistakeSolved?: (mistakeId: string) => void;
 }
 
-export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged }) => {
+export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
+  onDataChanged,
+  focusMistake,
+  onMistakeSolved,
+}) => {
   const [cards, setCards] = useState<MistakeCard[]>([]);
   const [dueCount, setDueCount] = useState(0);
   const [masteredCount, setMasteredCount] = useState(0);
@@ -33,11 +42,14 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
 
   const [sourceFilter, setSourceFilter] = useState<'all' | 'local' | 'chesscom'>('all');
   const [colorFilter, setColorFilter] = useState<'all' | 'w' | 'b'>('all');
-  const [hideOldMistake, setHideOldMistake] = useState(false);
+  const [hideOldMistake, setHideOldMistake] = useState(true);
 
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [usedHint, setUsedHint] = useState(false);
   const [showTextHint, setShowTextHint] = useState(false);
+  const [showPositionalCue, setShowPositionalCue] = useState(false);
+  const [loadingCoachClue, setLoadingCoachClue] = useState(false);
+  const [coachClueError, setCoachClueError] = useState<string | null>(null);
   const [showPlayedArrow, setShowPlayedArrow] = useState(false);
   const [hintArrow, setHintArrow] = useState<BoardArrow | null>(null);
   const [hintComparison, setHintComparison] = useState<HintComparison | null>(null);
@@ -111,6 +123,24 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceFilter, colorFilter]);
 
+  // Focus a specific mistake card when launched from Coach Fix Queue or Coach Tab
+  useEffect(() => {
+    if (!focusMistake?.id) return;
+    if (sourceFilter !== 'all') setSourceFilter('all');
+    if (colorFilter !== 'all') setColorFilter('all');
+    setActiveCardId(focusMistake.id);
+    setAttemptResult(null);
+    setHintArrow(null);
+    setHintComparison(null);
+    setShowTextHint(false);
+    setShowPositionalCue(false);
+    setShowPlayedArrow(false);
+    setUsedHint(false);
+    setRefutationStep(null);
+    setLinePreview(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMistake]);
+
   const activeCard = useMemo(
     () => cards.find((c) => c.id === activeCardId) ?? cards[0] ?? null,
     [cards, activeCardId],
@@ -124,6 +154,8 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
   const resetCurrentDrill = () => {
     setAttemptResult(null);
     setShowTextHint(false);
+    setShowPositionalCue(false);
+    setCoachClueError(null);
     setShowPlayedArrow(false);
     setHintArrow(null);
     setHintComparison(null);
@@ -189,6 +221,32 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
     return list;
   }, [linePreview]);
 
+  const ensureCoachPositionalClue = async (card: MistakeCard, force = false) => {
+    if (!force && card.coachPositionalClue && card.coachPositionalClue.trim().length > 0) return;
+    if (loadingCoachClue) return;
+    setLoadingCoachClue(true);
+    setCoachClueError(null);
+    try {
+      const res = await api.getMistakeCoachClue(card.id, force);
+      setCards((prev) => prev.map((c) => (c.id === res.mistake.id ? res.mistake : c)));
+    } catch (err) {
+      setCoachClueError(err instanceof Error ? err.message : 'Could not fetch Coach clue');
+    } finally {
+      setLoadingCoachClue(false);
+    }
+  };
+
+  const handleTogglePositionalCue = () => {
+    if (!activeCard) return;
+    setShowPositionalCue((prev) => {
+      const next = !prev;
+      if (next && !activeCard.coachPositionalClue) {
+        void ensureCoachPositionalClue(activeCard);
+      }
+      return next;
+    });
+  };
+
   const handleToggleHint = async () => {
     if (!activeCard || loadingHint) return;
     if (hintComparison || hintArrow) {
@@ -234,6 +292,11 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
         void handleToggleHint();
         return;
       }
+      if (key === 's' && activeCard) {
+        e.preventDefault();
+        handleTogglePositionalCue();
+        return;
+      }
       if (key === 'p' && activeCard) {
         e.preventDefault();
         setShowPlayedArrow((prev) => {
@@ -246,6 +309,39 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
       if (key === 'r' && activeCard) {
         e.preventDefault();
         resetCurrentDrill();
+        return;
+      }
+      if (key === 'n' && activeCard) {
+        e.preventDefault();
+        handleNextCard();
+        return;
+      }
+      if (key === 'w' && activeCard && activeCard.refutationPvUci.length > 0) {
+        e.preventDefault();
+        setLinePreview(null);
+        setRefutationStep((prev) =>
+          prev !== null ? null : refutationFens.length > 1 ? 1 : 0,
+        );
+        return;
+      }
+      if (key === 'b' && activeCard && (activeCard.bestPvUci.length > 0 || activeCard.bestMoveUci)) {
+        e.preventDefault();
+        setRefutationStep(null);
+        setLinePreview((prev) => {
+          if (prev?.kind === 'best') return null;
+          const pvUci =
+            activeCard.bestPvUci.length > 0 ? activeCard.bestPvUci : [activeCard.bestMoveUci];
+          const pvSan =
+            activeCard.bestPvSan.length > 0 ? activeCard.bestPvSan : [activeCard.bestMoveSan];
+          return {
+            label: `Best Line: ${activeCard.bestMoveSan}`,
+            baseFen: activeCard.fen,
+            pvUci,
+            pvSan,
+            kind: 'best',
+            step: 1,
+          };
+        });
         return;
       }
 
@@ -280,7 +376,7 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeCard, attemptResult, hintComparison, hintArrow, loadingHint, linePreview, refutationStep, refutationFens.length]);
+  }, [cards, activeCard, attemptResult, hintComparison, hintArrow, loadingHint, linePreview, refutationStep, refutationFens.length]);
 
   const displayedFen = useMemo(() => {
     if (!activeCard) return new Chess().fen();
@@ -410,6 +506,9 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
         return next;
       });
       onDataChanged();
+      if (res.passed) {
+        onMistakeSolved?.(activeCard.id);
+      }
     } catch {
       // ignore illegal
     }
@@ -739,18 +838,35 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
                         (highlighted on board).
                       </div>
                     )}
-                    {hideOldMistake ? (
-                      <span>Find a sound move for {activeCard.playerColor === 'w' ? 'White' : 'Black'} in this position.</span>
-                    ) : (
+                    {showPlayedArrow || !hideOldMistake ? (
                       <span>
                         Previously you played{' '}
                         <strong className="text-rose-400 font-mono">{activeCard.playedMoveSan}</strong>{' '}
                         (-{(activeCard.evalDropCp / 100).toFixed(1)} swing). Find a stronger move!
                       </span>
+                    ) : (
+                      <span>
+                        Find a sound move for {activeCard.playerColor === 'w' ? 'White' : 'Black'} in this position.{' '}
+                        <span className="text-slate-400">
+                          (Press S for positional cue, P to reveal your previous move)
+                        </span>
+                      </span>
                     )}
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={handleTogglePositionalCue}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                        showPositionalCue
+                          ? 'bg-teal-400 text-slate-950 border-teal-300'
+                          : 'bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border-teal-500/35'
+                      }`}
+                      title="Toggle Coach Chat positional clue without spoiling the answer (Shortcut: S)"
+                    >
+                      <Compass className="w-3.5 h-3.5" />
+                      {showPositionalCue ? 'Hide Cue (S)' : 'Positional Cue (S)'}
+                    </button>
                     <button
                       onClick={() => setShowTextHint((v) => !v)}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
@@ -776,16 +892,52 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
                           ? 'Hide Hint (H)'
                           : 'Show Hint (H)'}
                     </button>
+                    {(activeCard.bestPvUci.length > 0 || activeCard.bestMoveUci) && (
+                      <button
+                        onClick={() => {
+                          setRefutationStep(null);
+                          setLinePreview((prev) => {
+                            if (prev?.kind === 'best') return null;
+                            const pvUci =
+                              activeCard.bestPvUci.length > 0
+                                ? activeCard.bestPvUci
+                                : [activeCard.bestMoveUci];
+                            const pvSan =
+                              activeCard.bestPvSan.length > 0
+                                ? activeCard.bestPvSan
+                                : [activeCard.bestMoveSan];
+                            return {
+                              label: `Best Line: ${activeCard.bestMoveSan}`,
+                              baseFen: activeCard.fen,
+                              pvUci,
+                              pvSan,
+                              kind: 'best',
+                              step: 1,
+                            };
+                          });
+                        }}
+                        title="Toggle best line on board (Shortcut: B)"
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Show Best (B)
+                      </button>
+                    )}
                     {activeCard.refutationPvUci.length > 0 && (
                       <button
                         onClick={() => {
                           setLinePreview(null);
-                          setRefutationStep(refutationFens.length > 1 ? 1 : 0);
+                          setRefutationStep((prev) =>
+                            prev !== null ? null : refutationFens.length > 1 ? 1 : 0,
+                          );
                         }}
+                        title="Toggle refutation preview (Shortcut: W)"
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold"
                       >
                         <Play className="w-3.5 h-3.5" />
-                        Why {activeCard.playedMoveSan} Fails
+                        {showPlayedArrow || !hideOldMistake
+                          ? `Why ${activeCard.playedMoveSan} Fails (W)`
+                          : 'Why Old Move Fails (W)'}
                       </button>
                     )}
                     <button
@@ -812,6 +964,13 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       Retry Drill (R)
+                    </button>
+                    <button
+                      onClick={handleNextCard}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-xs font-semibold"
+                      title="Move to the next drill (Shortcut: N)"
+                    >
+                      Next (N) →
                     </button>
                   </div>
                   {showTextHint && whyBadHint && (
@@ -1001,28 +1160,154 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({ onDataChanged })
                       <RotateCcw className="w-3.5 h-3.5" />
                       {attemptResult.passed ? 'Retry Drill' : 'Try Again'}
                     </button>
+                    {(activeCard.bestPvUci.length > 0 || activeCard.bestMoveUci) && (
+                      <button
+                        onClick={() => {
+                          setRefutationStep(null);
+                          setLinePreview((prev) => {
+                            if (prev?.kind === 'best') return null;
+                            const pvUci =
+                              activeCard.bestPvUci.length > 0
+                                ? activeCard.bestPvUci
+                                : [activeCard.bestMoveUci];
+                            const pvSan =
+                              activeCard.bestPvSan.length > 0
+                                ? activeCard.bestPvSan
+                                : [activeCard.bestMoveSan];
+                            return {
+                              label: `Best Line: ${activeCard.bestMoveSan}`,
+                              baseFen: activeCard.fen,
+                              pvUci,
+                              pvSan,
+                              kind: 'best',
+                              step: 1,
+                            };
+                          });
+                        }}
+                        title="Toggle best line on board (Shortcut: B)"
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Show Best (B)
+                      </button>
+                    )}
                     {activeCard.refutationPvUci.length > 0 && (
                       <button
                         onClick={() => {
                           setLinePreview(null);
-                          setRefutationStep(refutationFens.length > 1 ? 1 : 0);
+                          setRefutationStep((prev) =>
+                            prev !== null ? null : refutationFens.length > 1 ? 1 : 0,
+                          );
                         }}
+                        title="Toggle refutation preview (Shortcut: W)"
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold"
                       >
                         <Play className="w-3.5 h-3.5" />
-                        Watch Refutation
+                        Watch Refutation (W)
                       </button>
                     )}
                     <button
                       onClick={handleNextCard}
+                      title="Move to the next drill (Shortcut: N)"
                       className="flex-1 py-1.5 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
                     >
-                      Next Mistake →
+                      Next Mistake (N) →
                     </button>
                   </div>
                 </div>
               )}
+
+              {showPositionalCue && (
+                <div className="rounded-xl bg-teal-950/40 border border-teal-500/40 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-teal-300 flex items-center gap-1.5">
+                        <Compass className="w-3.5 h-3.5" />
+                        Coach Positional Clue (No Spoiler)
+                      </span>
+                      {activeCard.positionalCue?.focusArea && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-200 border border-teal-500/30">
+                          {activeCard.positionalCue.focusArea}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={loadingCoachClue}
+                        onClick={() => void ensureCoachPositionalClue(activeCard, true)}
+                        className="text-[11px] text-teal-300 hover:text-teal-200 disabled:opacity-40"
+                        title="Re-ask Coach with this exact prompt"
+                      >
+                        {loadingCoachClue ? 'Refreshing...' : 'Regenerate'}
+                      </button>
+                      <button
+                        onClick={() => setShowPositionalCue(false)}
+                        className="text-[11px] text-slate-400 hover:text-white"
+                      >
+                        Hide (S)
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[11px] italic text-teal-200/75 border-b border-teal-500/20 pb-1.5">
+                    “Without naming the exact best move yet, what tactical or positional idea should{' '}
+                    {activeCard.playerColor === 'w' ? 'White' : 'Black'} look for in this position?”
+                  </div>
+
+                  {activeCard.coachPositionalClue ? (
+                    <div className="text-xs text-slate-100 space-y-1">
+                      {renderInlineMarkdown(activeCard.coachPositionalClue)}
+                    </div>
+                  ) : loadingCoachClue ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 text-xs text-teal-300">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Generating Coach Chat positional clue and saving it...</span>
+                      </div>
+                      {activeCard.positionalCue && (
+                        <p className="text-xs text-slate-300 leading-relaxed opacity-80">
+                          {activeCard.positionalCue.clue}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      {coachClueError && (
+                        <div className="text-[11px] text-amber-300">{coachClueError}</div>
+                      )}
+                      {activeCard.positionalCue && (
+                        <>
+                          <p className="text-xs font-medium text-white leading-relaxed">
+                            {activeCard.positionalCue.clue}
+                          </p>
+                          {activeCard.positionalCue.checklist.length > 0 && (
+                            <ul className="space-y-1 text-xs text-slate-200 leading-relaxed pt-1 border-t border-teal-500/20">
+                              {activeCard.positionalCue.checklist.map((item, idx) => (
+                                <li key={idx} className="flex gap-1.5">
+                                  <span className="text-teal-400 shrink-0">•</span>
+                                  <span>{item}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
+
+            {/* Inline Coach Q&A for Current Move / Best Line / Refutation */}
+            <MistakeMoveChat
+              activeCard={activeCard}
+              displayedFen={displayedFen}
+              revealPlayedMove={Boolean(attemptResult || showPlayedArrow || !hideOldMistake)}
+              revealBestMove={Boolean(attemptResult || hintComparison || linePreview?.kind === 'best')}
+              linePreview={linePreview}
+              refutationStep={refutationStep}
+              hintComparison={hintComparison}
+            />
 
             {/* Mistake Bank List */}
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5">

@@ -2,6 +2,12 @@ import { Router } from 'express';
 import { Chess } from 'chess.js';
 import { enginePool } from '../engine/enginePool.js';
 import { expectedScoreForPlayer } from '../analysis/classifier.js';
+import { buildPositionalCue } from '../analysis/positionalCue.js';
+import {
+  generateSingleCoachPositionalClue,
+  getCoachCluePreprocessStatus,
+  startCoachClueBatchPreprocessing,
+} from '../coach/coachPositionalClues.js';
 import { isCardDue, normalizeFenForDedup, scheduleSm2 } from '../srs/sm2.js';
 import { store } from '../storage/store.js';
 import type { MistakeCard } from '../types.js';
@@ -75,13 +81,33 @@ function backfillLastOpponentMoves(cards: MistakeCard[]): MistakeCard[] {
   return cards;
 }
 
+/**
+ * Preprocesses & persists spoiler-free positional cues for every mistake card missing one.
+ */
+export function backfillPositionalCues(cards: MistakeCard[], force = false): {
+  cards: MistakeCard[];
+  updatedCount: number;
+} {
+  let updatedCount = 0;
+  for (const card of cards) {
+    if (force || !card.positionalCue) {
+      card.positionalCue = buildPositionalCue(card);
+      updatedCount += 1;
+    }
+  }
+  if (updatedCount > 0) {
+    store.saveMistakes(cards);
+  }
+  return { cards, updatedCount };
+}
+
 mistakesRouter.get('/', (req, res) => {
   const { source, color, classification } = req.query as {
     source?: string;
     color?: string;
     classification?: string;
   };
-  let cards = backfillLastOpponentMoves(store.getMistakes());
+  let cards = backfillPositionalCues(backfillLastOpponentMoves(store.getMistakes())).cards;
   if (source && source !== 'all') {
     cards = cards.filter((c) => c.source === source);
   }
@@ -112,6 +138,38 @@ mistakesRouter.get('/due', (req, res) => {
     due = due.filter((c) => c.source === source);
   }
   res.json({ mistakes: due, count: due.length });
+});
+
+mistakesRouter.post('/preprocess-cues', (req, res) => {
+  const force = Boolean(req.body?.force);
+  const all = store.getMistakes();
+  const { updatedCount } = backfillPositionalCues(all, force);
+  res.json({ totalCount: all.length, updatedCount });
+});
+
+mistakesRouter.post('/preprocess-coach-clues', (req, res) => {
+  const { batchSize, concurrency, force } = (req.body ?? {}) as {
+    batchSize?: number;
+    concurrency?: number;
+    force?: boolean;
+  };
+  const status = startCoachClueBatchPreprocessing({ batchSize, concurrency, force });
+  res.json(status);
+});
+
+mistakesRouter.get('/preprocess-coach-clues/status', (_req, res) => {
+  res.json(getCoachCluePreprocessStatus());
+});
+
+mistakesRouter.post('/:id/coach-clue', async (req, res) => {
+  const force = Boolean(req.body?.force);
+  try {
+    const mistake = await generateSingleCoachPositionalClue(req.params.id, force);
+    res.json({ mistake, coachPositionalClue: mistake.coachPositionalClue ?? '' });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to generate Coach positional clue';
+    res.status(msg.includes('not found') ? 404 : 502).json({ error: msg });
+  }
 });
 
 mistakesRouter.post('/', (req, res) => {

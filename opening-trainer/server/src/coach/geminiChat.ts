@@ -69,7 +69,7 @@ export function buildChessCoachSystemPrompt(
 ): string {
   const sections: string[] = [
     `You are an encouraging, crystal-clear, practical Chess Opening Coach inside OpeningForge (a local Stockfish chess opening trainer).`,
-    `Your job is to answer the student's chess questions thoroughly and adapt explanations to their current rating level—avoiding overwhelming 20-move GM theory unless asked, and always explaining the *ideas* behind moves (center control, development, king safety, piece targets, common traps).`,
+    `Your core coaching philosophy prioritizes raising move accuracy and systematically cutting mistakes (?) and blunders (??)—while warning against overly passive play just to chase accuracy %. Always reinforce the 3-second blunder check (Checks, Captures, Undefended pieces & opponent's threat) alongside clear positional ideas (center control, development, king safety, piece targets, common traps).`,
     `Format responses cleanly with short headings, bullet points, and clear algebraic notation (e.g., \`1. e4 e5 2. Nc3\`).`,
   ];
 
@@ -92,7 +92,11 @@ export function buildChessCoachSystemPrompt(
       `- Color Scores: White ${report.metrics.whiteWinRate}% (${report.metrics.whiteGames}g) | Black ${report.metrics.blackWinRate}% (${report.metrics.blackGames}g)`,
     );
     if (report.metrics.avgOpeningAccuracy !== null) {
-      profileLines.push(`- Avg Opening Accuracy: ${report.metrics.avgOpeningAccuracy}%`);
+      profileLines.push(
+        `- Accuracy & Blunder Control: Opening Acc ${report.metrics.avgOpeningAccuracy}% (Target ${report.metrics.targetAccuracy}%)${
+          report.metrics.recent10Accuracy !== null ? `, Recent 10 Avg ${report.metrics.recent10Accuracy}%` : ''
+        } | ${report.metrics.blundersPerGame ?? 0} blunders/game, ${report.metrics.mistakesPerGame ?? 0} mistakes/game | ${report.metrics.blunderFreeGameRate ?? 0}% blunder-free games`,
+      );
     }
     if (report.metrics.castleByMove10Rate !== null) {
       profileLines.push(`- Castles by Move 10: ${report.metrics.castleByMove10Rate}% of games`);

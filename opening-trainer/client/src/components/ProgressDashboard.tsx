@@ -51,7 +51,15 @@ export const ProgressDashboard: React.FC<ProgressDashboardProps> = ({
     return <div className="text-center py-12 text-slate-400 text-sm">Loading your rating & progress data...</div>;
   }
 
-  const { summary, chessComProfile, openingStats, recommendations, recentLocalGames, accuracyTimeline } = progress;
+  const {
+    summary,
+    chessComProfile,
+    openingStats,
+    openingPracticeStats = [],
+    recommendations,
+    recentLocalGames,
+    accuracyTimeline,
+  } = progress;
 
   const saveBaselineElo = async () => {
     const val = Number(eloInput);
@@ -456,6 +464,103 @@ export const ProgressDashboard: React.FC<ProgressDashboardProps> = ({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Opening Practice Tracker: Tried vs Perfect */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-white">Opening Practice Tracker (Tried vs Perfect)</h3>
+            <p className="text-[11px] text-slate-400">
+              Every opening you have practiced in Guided Drills, Variations, or Play vs Stockfish
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+              Openings Tried: <strong className="text-white">{summary.uniqueOpeningsTried ?? 0}</strong>
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+              Total Tries: <strong className="text-sky-300">{summary.totalOpeningTries ?? 0}</strong>
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-200 font-semibold">
+              ★ Perfect: {summary.totalPerfectRuns ?? 0}
+            </span>
+          </div>
+        </div>
+
+        {openingPracticeStats.length === 0 ? (
+          <p className="text-xs text-slate-400 py-3">
+            No openings practiced yet. Pick any opening in the Openings tab and run a Guided Drill or Play vs Stockfish!
+          </p>
+        ) : (
+          <div className="overflow-x-auto max-h-72 overflow-y-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-[11px] text-slate-400 uppercase border-b border-slate-800 sticky top-0 bg-slate-900">
+                <tr>
+                  <th className="py-2 pr-2">Opening</th>
+                  <th className="py-2 px-2">Side</th>
+                  <th className="py-2 px-2">Tried</th>
+                  <th className="py-2 px-2">Perfect</th>
+                  <th className="py-2 px-2">Perfect %</th>
+                  <th className="py-2 px-2">Last Tried</th>
+                  <th className="py-2 pl-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {openingPracticeStats.map((item) => (
+                  <tr key={`${item.openingId}:${item.playerColor}`} className="hover:bg-slate-800/40">
+                    <td className="py-2 pr-2">
+                      <div className="font-semibold text-white">
+                        {item.eco && (
+                          <span className="font-mono text-[10px] text-slate-400 mr-1.5">
+                            {item.eco}
+                          </span>
+                        )}
+                        {item.openingName}
+                      </div>
+                      {item.variation && (
+                        <div className="text-[11px] text-emerald-300/85 truncate max-w-[260px]">
+                          {item.variation}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 text-slate-300">
+                      {item.playerColor === 'w' ? '♔ White' : '♚ Black'}
+                    </td>
+                    <td className="py-2 px-2 font-mono font-bold text-white">{item.triedCount}</td>
+                    <td className="py-2 px-2 font-mono font-bold text-amber-300">
+                      ★ {item.perfectCount}
+                    </td>
+                    <td className="py-2 px-2">
+                      <span
+                        className={`font-semibold ${
+                          item.perfectRate >= 70
+                            ? 'text-emerald-400'
+                            : item.perfectRate >= 35
+                              ? 'text-amber-300'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {item.perfectRate}%
+                      </span>
+                    </td>
+                    <td className="py-2 px-2 text-slate-400">
+                      {item.lastTriedAt ? new Date(item.lastTriedAt).toLocaleDateString() : '—'}
+                    </td>
+                    <td className="py-2 pl-2 text-right">
+                      <button
+                        onClick={() => onPracticeOpening(item.openingId, item.playerColor)}
+                        className="text-emerald-400 hover:underline font-semibold"
+                      >
+                        Drill
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Opening Performance Breakdown + Recent Local Games */}

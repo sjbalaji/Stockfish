@@ -23,9 +23,14 @@ export interface OpeningWithStats {
   keyIdeasBlack: string[];
   commonTraps: string[];
   tabiyaPly: number;
+  gmWinRate?: number;
+  gmTier?: 'elite' | 'high-win' | 'classic';
+  famousGMs?: string[];
   moves: OpeningMove[];
   stats: {
     localSessions: number;
+    triedCount: number;
+    perfectCount: number;
     avgLocalAccuracy: number | null;
     chessComGames: number;
     chessComWinRate: number | null;
@@ -126,6 +131,13 @@ export interface MoveEvaluation {
   savedMistakeId?: string;
 }
 
+export interface PositionalCue {
+  theme: string;
+  clue: string;
+  checklist: string[];
+  focusArea: string;
+}
+
 export interface MistakeCard {
   id: string;
   fen: string;
@@ -154,6 +166,8 @@ export interface MistakeCard {
   evalDropCp: number;
   winProbDrop: number;
   explanation: string;
+  positionalCue?: PositionalCue;
+  coachPositionalClue?: string;
   repetitions: number;
   intervalDays: number;
   easeFactor: number;
@@ -300,6 +314,9 @@ export interface ProgressResponse {
     totalMistakes: number;
     dueMistakes: number;
     masteredMistakes: number;
+    uniqueOpeningsTried: number;
+    totalOpeningTries: number;
+    totalPerfectRuns: number;
     trainingStartedAt: string;
   };
   chessComProfile: ChessComProfile | null;
@@ -310,6 +327,7 @@ export interface ProgressResponse {
   >;
   accuracyTimeline: Array<{ ts: string; acc: number; elo: number; source: 'local' | 'chesscom' }>;
   openingStats: OpeningPerformanceStat[];
+  openingPracticeStats: OpeningPracticeStat[];
   recommendations: CoachingRecommendation[];
   recentLocalGames: LocalGameRecord[];
 }
@@ -337,6 +355,17 @@ export interface CoachPlaystyleMetrics {
   recentRatingDelta: number | null;
   primaryTimeClass: string;
   avgOpeningAccuracy: number | null;
+  avgOverallAccuracy: number | null;
+  recent10Accuracy: number | null;
+  accuracyTrendDelta: number | null;
+  blundersPerGame: number | null;
+  mistakesPerGame: number | null;
+  inaccuraciesPerGame: number | null;
+  blunderFreeGameRate: number | null;
+  cleanGameRate: number | null;
+  analyzedSampleSize: number;
+  targetAccuracy: number;
+  targetBlunderFreeRate: number;
 }
 
 export interface CoachInsightItem {
@@ -352,6 +381,7 @@ export type CoachTaskActionType =
   | 'scan_chesscom'
   | 'drill_opening'
   | 'play_test_game'
+  | 'clean_accuracy_game'
   | 'drill_mistakes'
   | 'sync_chesscom';
 
@@ -369,6 +399,7 @@ export interface CoachPlanTask {
   openingName?: string;
   playerColor?: PlayerColor;
   targetElo?: number;
+  targetAccuracy?: number;
 }
 
 export interface CoachPlan {
@@ -470,6 +501,64 @@ export interface CoachChatBoardContext {
   playerColor?: PlayerColor;
   movesSan?: string[];
   evalSummary?: string;
+}
+
+export type VariationSource = 'mainline' | 'catalog-variation' | 'engine-sideline';
+
+export interface RepertoireVariation {
+  id: string;
+  parentOpeningId: string;
+  openingName: string;
+  variationName: string;
+  eco?: string;
+  playerColor: PlayerColor;
+  source: VariationSource;
+  catalogOpeningId?: string;
+  branchPly: number;
+  triggerMoveSan?: string;
+  triggerMoveUci?: string;
+  whyOpponentPlaysIt: string;
+  moves: OpeningMove[];
+  repetitions: number;
+  intervalDays: number;
+  easeFactor: number;
+  nextReviewAt: string;
+  lastReviewedAt?: string;
+  timesPlayed: number;
+  timesPassed: number;
+  bestAccuracy: number;
+  createdAt: string;
+}
+
+export interface OpeningPracticeStat {
+  openingId: string;
+  openingName: string;
+  variation: string;
+  eco: string;
+  playerColor: PlayerColor;
+  triedCount: number;
+  perfectCount: number;
+  perfectRate: number;
+  lastTriedAt?: string;
+  lastPerfectAt?: string;
+}
+
+export interface SuggestedVariation {
+  parentOpeningId: string;
+  openingName: string;
+  variationName: string;
+  eco?: string;
+  playerColor: PlayerColor;
+  source: VariationSource;
+  catalogOpeningId?: string;
+  branchPly: number;
+  triggerMoveSan?: string;
+  triggerMoveUci?: string;
+  whyOpponentPlaysIt: string;
+  evalLabel?: string;
+  moves: OpeningMove[];
+  alreadyAdded: boolean;
+  existingVariationId?: string;
 }
 
 export interface CoachChatMessage {

@@ -11,6 +11,7 @@ import { progressRouter } from './routes/progress.js';
 import { chessComRouter } from './routes/chesscom.js';
 import { coachRouter } from './routes/coach.js';
 import { coachChatRouter } from './routes/coachChat.js';
+import { repertoireRouter } from './routes/repertoire.js';
 import { killActiveAgyProcesses } from './coach/geminiChat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,6 +89,7 @@ app.use('/api/progress', progressRouter);
 app.use('/api/chesscom', chessComRouter);
 app.use('/api/coach', coachRouter);
 app.use('/api/coach-chat', coachChatRouter);
+app.use('/api/repertoire', repertoireRouter);
 
 // Serve built production frontend when client/dist exists (used by OpeningForge.app & npm start)
 const clientDistCandidates = [

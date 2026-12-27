@@ -18,6 +18,10 @@ import type {
   PlayerColor,
   ProgressResponse,
   CoachingRecommendation,
+  RepertoireVariation,
+  SuggestedVariation,
+  OpeningMove,
+  VariationSource,
 } from '../types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -51,6 +55,24 @@ export const api = {
   getOpenings() {
     return request<{ openings: OpeningWithStats[]; opponentPresets: OpponentStrengthPreset[] }>(
       '/api/openings',
+    );
+  },
+
+  recordOpeningAttempt(
+    openingId: string,
+    body: {
+      sessionId: string;
+      playerColor: PlayerColor;
+      perfect: boolean;
+      source?: 'drill' | 'variation' | 'play';
+    },
+  ) {
+    return request<{ triedCount: number; perfectCount: number }>(
+      `/api/openings/${encodeURIComponent(openingId)}/attempt`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
     );
   },
 
@@ -167,6 +189,41 @@ export const api = {
     return request<{ deleted: boolean }>(`/api/mistakes/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
+  },
+
+  getMistakeCoachClue(id: string, force = false) {
+    return request<{ mistake: MistakeCard; coachPositionalClue: string }>(
+      `/api/mistakes/${encodeURIComponent(id)}/coach-clue`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ force }),
+      },
+    );
+  },
+
+  preprocessMistakeCoachClues(options?: { batchSize?: number; concurrency?: number; force?: boolean }) {
+    return request<{
+      running: boolean;
+      total: number;
+      completed: number;
+      remaining: number;
+      failed: number;
+      lastError: string | null;
+    }>('/api/mistakes/preprocess-coach-clues', {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    });
+  },
+
+  getMistakeCoachClueStatus() {
+    return request<{
+      running: boolean;
+      total: number;
+      completed: number;
+      remaining: number;
+      failed: number;
+      lastError: string | null;
+    }>('/api/mistakes/preprocess-coach-clues/status');
   },
 
   getProgress() {
@@ -290,6 +347,122 @@ export const api = {
 
   clearCoachChat() {
     return request<{ cleared: boolean; messages: CoachChatMessage[] }>('/api/coach-chat', {
+      method: 'DELETE',
+    });
+  },
+
+  askCoachAboutPosition(body: {
+    message: string;
+    history?: Array<{ role: 'user' | 'model'; text: string }>;
+    boardContext: CoachChatBoardContext;
+  }) {
+    return request<{ replyText: string; modelUsed: string }>('/api/coach-chat/ask-position', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getRepertoire(params?: { parentOpeningId?: string; color?: PlayerColor; dueOnly?: boolean }) {
+    const qs = new URLSearchParams();
+    if (params?.parentOpeningId) qs.set('parentOpeningId', params.parentOpeningId);
+    if (params?.color) qs.set('color', params.color);
+    if (params?.dueOnly) qs.set('dueOnly', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      variations: RepertoireVariation[];
+      dueCount: number;
+      masteredCount: number;
+      totalCount: number;
+    }>(`/api/repertoire${suffix}`);
+  },
+
+  suggestVariations(body: {
+    openingId: string;
+    playerColor: PlayerColor;
+    movesUci?: string[];
+    includeEngineSidelines?: boolean;
+  }) {
+    return request<{
+      mainLine: SuggestedVariation;
+      suggestions: SuggestedVariation[];
+      existingVariations: RepertoireVariation[];
+    }>('/api/repertoire/suggest', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  addRepertoireVariation(body: {
+    parentOpeningId: string;
+    openingName: string;
+    variationName: string;
+    eco?: string;
+    playerColor: PlayerColor;
+    source: VariationSource;
+    catalogOpeningId?: string;
+    branchPly: number;
+    triggerMoveSan?: string;
+    triggerMoveUci?: string;
+    whyOpponentPlaysIt: string;
+    moves: OpeningMove[];
+    initialPassed?: boolean;
+    usedHint?: boolean;
+    accuracy?: number;
+    retestDelayMinutes?: number;
+  }) {
+    return request<{ variation: RepertoireVariation }>('/api/repertoire', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  addRepertoireVariationsBulk(body: {
+    items: Array<{
+      parentOpeningId: string;
+      openingName: string;
+      variationName: string;
+      eco?: string;
+      playerColor: PlayerColor;
+      source: VariationSource;
+      catalogOpeningId?: string;
+      branchPly: number;
+      triggerMoveSan?: string;
+      triggerMoveUci?: string;
+      whyOpponentPlaysIt: string;
+      moves: OpeningMove[];
+      initialPassed?: boolean;
+      usedHint?: boolean;
+      accuracy?: number;
+      retestDelayMinutes?: number;
+    }>;
+    retestDelayMinutes?: number;
+  }) {
+    return request<{ variations: RepertoireVariation[]; count: number }>('/api/repertoire/bulk', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  recordVariationResult(
+    id: string,
+    body: {
+      passed: boolean;
+      usedHint?: boolean;
+      accuracy?: number;
+      retestDelayMinutes?: number;
+    },
+  ) {
+    return request<{ variation: RepertoireVariation; nextReviewLabel: string }>(
+      `/api/repertoire/${encodeURIComponent(id)}/result`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  },
+
+  deleteRepertoireVariation(id: string) {
+    return request<{ deleted: boolean }>(`/api/repertoire/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
   },

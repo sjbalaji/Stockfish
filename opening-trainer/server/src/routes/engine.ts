@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { Chess } from 'chess.js';
 import { enginePool, getPresetById } from '../engine/enginePool.js';
 import { getBookMoveForOpening, getOpeningById } from '../openings/catalog.js';
+import { isLocalGamePerfect } from '../openings/practiceStats.js';
 import { evaluateSingleMove, extractAcceptedMovesUci } from '../analysis/classifier.js';
 import { buildHintComparison, explainWhyMove } from '../analysis/whyMove.js';
 import { summarizeEvaluations, updateSparringElo } from '../rating/elo.js';
@@ -367,6 +368,16 @@ engineRouter.post('/review-game', async (req, res) => {
   };
 
   store.saveLocalGame(record);
+  if (record.openingId && record.openingId !== 'free-play') {
+    store.upsertOpeningAttempt({
+      sessionId: `game:${record.id}`,
+      openingId: record.openingId,
+      playerColor: record.playerColor,
+      perfect: isLocalGamePerfect(record),
+      source: record.mode === 'drill' ? 'drill' : 'play',
+      createdAt: record.createdAt,
+    });
+  }
 
   res.json({
     game: record,

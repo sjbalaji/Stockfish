@@ -134,3 +134,44 @@ coachChatRouter.delete('/', (_req, res) => {
   store.clearCoachChat();
   res.json({ cleared: true, messages: [] });
 });
+
+// Stateless per-position Q&A used by the inline Coach Chat inside the Mistakes Drill window
+coachChatRouter.post('/ask-position', async (req, res) => {
+  const {
+    message,
+    history = [],
+    boardContext,
+  } = req.body as {
+    message?: string;
+    history?: Array<{ role: 'user' | 'model'; text: string }>;
+    boardContext?: CoachChatBoardContext | null;
+  };
+
+  if (!message || !message.trim()) {
+    res.status(400).json({ error: 'Please type a question about this move or line.' });
+    return;
+  }
+
+  const normalizedHistory: CoachChatMessage[] = history
+    .filter((m) => (m.role === 'user' || m.role === 'model') && typeof m.text === 'string')
+    .slice(-8)
+    .map((m, idx) => ({
+      id: `inline-${idx}`,
+      role: m.role,
+      text: m.text,
+      timestamp: new Date().toISOString(),
+    }));
+
+  try {
+    const { replyText, modelUsed } = await askCoach({
+      message: message.trim(),
+      history: normalizedHistory,
+      includeUserProfile: false,
+      boardContext,
+    });
+    res.json({ replyText, modelUsed });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Coach chat request failed';
+    res.status(502).json({ error: msg });
+  }
+});

@@ -27,10 +27,15 @@ import type { MistakeCard } from './types.js';
 const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opening-trainer-test-'));
 process.env.DATA_DIR = tmpDataDir;
 
-test('Opening Catalog: every opening has 100% legal moves and valid tabiyaPly', () => {
-  assert.ok(OPENING_CATALOG.length >= 16, 'Should have at least 16 famous openings');
+test('Opening Catalog: every opening has 100% legal moves, unique IDs, and 100+ GM Black lines', () => {
+  assert.ok(OPENING_CATALOG.length >= 120, `Should have 120+ openings, found ${OPENING_CATALOG.length}`);
+  const blackLines = OPENING_CATALOG.filter((o) => o.recommendedSide === 'b');
+  assert.ok(blackLines.length >= 100, `Should have 100+ Black GM openings, found ${blackLines.length}`);
 
+  const seenIds = new Set<string>();
   for (const opening of OPENING_CATALOG) {
+    assert.ok(!seenIds.has(opening.id), `Duplicate opening id: ${opening.id}`);
+    seenIds.add(opening.id);
     assert.ok(opening.moves.length >= 8, `${opening.id} should have at least 8 plies`);
     assert.ok(opening.tabiyaPly >= 4 && opening.tabiyaPly <= opening.moves.length);
 

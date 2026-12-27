@@ -33,6 +33,9 @@ export interface OpeningLine {
   keyIdeasBlack: string[];
   commonTraps: string[];
   tabiyaPly: number; // Number of plies to reach key branch position
+  gmWinRate?: number; // Estimated GM/Master performance score % for recommended side
+  gmTier?: 'elite' | 'high-win' | 'classic';
+  famousGMs?: string[];
   moves: OpeningMove[];
 }
 
@@ -143,6 +146,13 @@ export interface OpponentStrengthPreset {
 
 export type MistakeSource = 'local' | 'chesscom';
 
+export interface PositionalCue {
+  theme: string;
+  clue: string;
+  checklist: string[];
+  focusArea: string;
+}
+
 export interface MistakeCard {
   id: string;
   fen: string;
@@ -171,6 +181,8 @@ export interface MistakeCard {
   evalDropCp: number;
   winProbDrop: number;
   explanation: string;
+  positionalCue?: PositionalCue;
+  coachPositionalClue?: string;
   // SM-2 Spaced Repetition fields
   repetitions: number;
   intervalDays: number;
@@ -335,6 +347,17 @@ export interface CoachPlaystyleMetrics {
   recentRatingDelta: number | null;
   primaryTimeClass: string;
   avgOpeningAccuracy: number | null;
+  avgOverallAccuracy: number | null;
+  recent10Accuracy: number | null;
+  accuracyTrendDelta: number | null;
+  blundersPerGame: number | null;
+  mistakesPerGame: number | null;
+  inaccuraciesPerGame: number | null;
+  blunderFreeGameRate: number | null; // % of analyzed games with 0 blunders
+  cleanGameRate: number | null;       // % of analyzed games with 0 blunders & <= 1 mistake
+  analyzedSampleSize: number;
+  targetAccuracy: number;
+  targetBlunderFreeRate: number;
 }
 
 export interface CoachInsightItem {
@@ -350,6 +373,7 @@ export type CoachTaskActionType =
   | 'scan_chesscom'
   | 'drill_opening'
   | 'play_test_game'
+  | 'clean_accuracy_game'
   | 'drill_mistakes'
   | 'sync_chesscom';
 
@@ -368,6 +392,7 @@ export interface CoachPlanTask {
   openingName?: string;
   playerColor?: PlayerColor;
   targetElo?: number;
+  targetAccuracy?: number;
 }
 
 export interface CoachPlan {
@@ -469,5 +494,74 @@ export interface CoachResponse {
   } | null;
   checkIns: CoachCheckIn[];
   archivedPlansCount: number;
+}
+
+export type VariationSource = 'mainline' | 'catalog-variation' | 'engine-sideline';
+
+export interface RepertoireVariation {
+  id: string;
+  parentOpeningId: string;
+  openingName: string;
+  variationName: string;
+  eco?: string;
+  playerColor: PlayerColor;
+  source: VariationSource;
+  catalogOpeningId?: string;
+  branchPly: number; // 0-based ply where this variation diverges from parent opening
+  triggerMoveSan?: string;
+  triggerMoveUci?: string;
+  whyOpponentPlaysIt: string;
+  moves: OpeningMove[];
+  // SM-2 Spaced Repetition fields
+  repetitions: number;
+  intervalDays: number;
+  easeFactor: number;
+  nextReviewAt: string;
+  lastReviewedAt?: string;
+  timesPlayed: number;
+  timesPassed: number;
+  bestAccuracy: number;
+  createdAt: string;
+}
+
+export interface OpeningAttemptRecord {
+  sessionId: string;
+  openingId: string;
+  playerColor: PlayerColor;
+  perfect: boolean;
+  source: 'drill' | 'variation' | 'play';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpeningPracticeStat {
+  openingId: string;
+  openingName: string;
+  variation: string;
+  eco: string;
+  playerColor: PlayerColor;
+  triedCount: number;
+  perfectCount: number;
+  perfectRate: number;
+  lastTriedAt?: string;
+  lastPerfectAt?: string;
+}
+
+export interface SuggestedVariation {
+  parentOpeningId: string;
+  openingName: string;
+  variationName: string;
+  eco?: string;
+  playerColor: PlayerColor;
+  source: VariationSource;
+  catalogOpeningId?: string;
+  branchPly: number;
+  triggerMoveSan?: string;
+  triggerMoveUci?: string;
+  whyOpponentPlaysIt: string;
+  evalLabel?: string;
+  moves: OpeningMove[];
+  alreadyAdded: boolean;
+  existingVariationId?: string;
 }
 

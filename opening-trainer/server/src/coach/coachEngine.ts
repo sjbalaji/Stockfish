@@ -146,15 +146,122 @@ export function computeCoachMetrics(
     }
   }
 
-  // Average opening accuracy across analyzed Chess.com games + local games
-  const accValues: number[] = [
-    ...analyzedCc.map((g) => g.openingAccuracy).filter((x): x is number => typeof x === 'number'),
-    ...localGames.map((g) => g.openingAccuracy).filter((x): x is number => typeof x === 'number'),
-  ];
+  // Average opening accuracy + blunder/mistake control telemetry across analyzed Chess.com + local games
+  const analyzedPool: Array<{
+    ts: number;
+    openingAcc: number;
+    overallAcc?: number;
+    blunders: number;
+    mistakes: number;
+    inaccuracies: number;
+  }> = [
+    ...analyzedCc
+      .filter((g) => typeof g.openingAccuracy === 'number')
+      .map((g) => ({
+        ts: new Date(g.dateIso).getTime(),
+        openingAcc: g.openingAccuracy!,
+        overallAcc: g.overallAccuracy,
+        blunders: g.blundersCount ?? 0,
+        mistakes: g.mistakesCount ?? 0,
+        inaccuracies: g.inaccuraciesCount ?? 0,
+      })),
+    ...localGames
+      .filter((g) => typeof g.openingAccuracy === 'number')
+      .map((g) => ({
+        ts: new Date(g.createdAt).getTime(),
+        openingAcc: g.openingAccuracy,
+        overallAcc: g.overallAccuracy,
+        blunders: g.blundersCount ?? 0,
+        mistakes: g.mistakesCount ?? 0,
+        inaccuracies: g.inaccuraciesCount ?? 0,
+      })),
+  ].sort((a, b) => b.ts - a.ts);
+
+  const analyzedSampleSize = analyzedPool.length;
   const avgOpeningAccuracy =
-    accValues.length > 0
-      ? Math.round((accValues.reduce((a, b) => a + b, 0) / accValues.length) * 10) / 10
+    analyzedSampleSize > 0
+      ? Math.round(
+          (analyzedPool.reduce((s, x) => s + x.openingAcc, 0) / analyzedSampleSize) * 10,
+        ) / 10
       : null;
+
+  const overallAccVals = analyzedPool
+    .map((x) => x.overallAcc)
+    .filter((x): x is number => typeof x === 'number');
+  const avgOverallAccuracy =
+    overallAccVals.length > 0
+      ? Math.round((overallAccVals.reduce((s, x) => s + x, 0) / overallAccVals.length) * 10) / 10
+      : null;
+
+  let recent10Accuracy: number | null = null;
+  let accuracyTrendDelta: number | null = null;
+  if (analyzedSampleSize >= 3) {
+    const rec = analyzedPool.slice(0, Math.min(10, analyzedSampleSize));
+    recent10Accuracy =
+      Math.round((rec.reduce((s, x) => s + x.openingAcc, 0) / rec.length) * 10) / 10;
+    if (analyzedSampleSize >= 8) {
+      const older = analyzedPool.slice(Math.min(10, Math.floor(analyzedSampleSize / 2)));
+      if (older.length >= 3) {
+        const olderAvg = older.reduce((s, x) => s + x.openingAcc, 0) / older.length;
+        accuracyTrendDelta = Math.round((recent10Accuracy - olderAvg) * 10) / 10;
+      }
+    }
+  }
+
+  const blundersPerGame =
+    analyzedSampleSize > 0
+      ? Math.round(
+          (analyzedPool.reduce((s, x) => s + x.blunders, 0) / analyzedSampleSize) * 10,
+        ) / 10
+      : null;
+  const mistakesPerGame =
+    analyzedSampleSize > 0
+      ? Math.round(
+          (analyzedPool.reduce((s, x) => s + x.mistakes, 0) / analyzedSampleSize) * 10,
+        ) / 10
+      : null;
+  const inaccuraciesPerGame =
+    analyzedSampleSize > 0
+      ? Math.round(
+          (analyzedPool.reduce((s, x) => s + x.inaccuracies, 0) / analyzedSampleSize) * 10,
+        ) / 10
+      : null;
+
+  const blunderFreeGameRate =
+    analyzedSampleSize > 0
+      ? Math.round(
+          (analyzedPool.filter((x) => x.blunders === 0).length / analyzedSampleSize) * 100,
+        )
+      : null;
+  const cleanGameRate =
+    analyzedSampleSize > 0
+      ? Math.round(
+          (analyzedPool.filter((x) => x.blunders === 0 && x.mistakes <= 1).length /
+            analyzedSampleSize) *
+            100,
+        )
+      : null;
+
+  // Adaptive next milestone targets
+  const targetAccuracy =
+    avgOpeningAccuracy === null
+      ? 80
+      : avgOpeningAccuracy < 72
+        ? 78
+        : avgOpeningAccuracy < 80
+          ? 84
+          : avgOpeningAccuracy < 86
+            ? 88
+            : 92;
+
+  const targetBlunderFreeRate =
+    blunderFreeGameRate === null
+      ? 65
+      : blunderFreeGameRate < 50
+        ? 60
+        : blunderFreeGameRate < 70
+          ? 75
+          : 85;
 
   return {
     totalGamesAnalyzedSource: ccGames.length,
@@ -173,6 +280,17 @@ export function computeCoachMetrics(
     recentRatingDelta,
     primaryTimeClass,
     avgOpeningAccuracy,
+    avgOverallAccuracy,
+    recent10Accuracy,
+    accuracyTrendDelta,
+    blundersPerGame,
+    mistakesPerGame,
+    inaccuraciesPerGame,
+    blunderFreeGameRate,
+    cleanGameRate,
+    analyzedSampleSize,
+    targetAccuracy,
+    targetBlunderFreeRate,
   };
 }
 
@@ -185,6 +303,51 @@ export function buildCoachInsights(
   const { stats } = buildOpeningReport(ccGames, localGames, mistakes);
   const strengths: CoachInsightItem[] = [];
   const improvements: CoachInsightItem[] = [];
+
+  // 0. Core Strategy: Accuracy & Blunder/Mistake Reduction Diagnostics
+  if (metrics.analyzedSampleSize >= 2) {
+    if (
+      metrics.blundersPerGame !== null &&
+      (metrics.blundersPerGame >= 0.8 || (metrics.blunderFreeGameRate ?? 100) < 55)
+    ) {
+      improvements.push({
+        title: 'Cut Opening Blunders First (Target: 0-Blunder Games)',
+        detail: `You average ${metrics.blundersPerGame} blunders (??) and ${metrics.mistakesPerGame ?? 0} mistakes (?) per analyzed game, with ${metrics.blunderFreeGameRate ?? 0}% blunder-free games (target: ${metrics.targetBlunderFreeRate}%). Eliminating one-move blunders is the fastest Elo gain—run a 3-second check (Checks, Captures, Undefended pieces) before every move.`,
+        metricBadge: `${metrics.blundersPerGame} ??/game`,
+        severity: metrics.blundersPerGame >= 1.2 ? 'high' : 'medium',
+      });
+    } else if (
+      metrics.blunderFreeGameRate !== null &&
+      metrics.blunderFreeGameRate >= 65 &&
+      (metrics.avgOpeningAccuracy ?? 0) >= 80
+    ) {
+      strengths.push({
+        title: 'Clean, Low-Blunder Opening Play',
+        detail: `${metrics.blunderFreeGameRate}% of your analyzed games have zero opening blunders (${metrics.blundersPerGame} ??/game) with ${metrics.avgOpeningAccuracy}% average accuracy.`,
+        metricBadge: `${metrics.blunderFreeGameRate}% blunder-free`,
+        severity: 'positive',
+      });
+    }
+
+    if (metrics.accuracyTrendDelta !== null && metrics.accuracyTrendDelta >= 2) {
+      strengths.push({
+        title: 'Rising Accuracy Trend',
+        detail: `Your recent opening accuracy climbed +${metrics.accuracyTrendDelta}% (now ${metrics.recent10Accuracy}% across recent games)—your mistake drills are directly paying off.`,
+        metricBadge: `+${metrics.accuracyTrendDelta}% acc`,
+        severity: 'positive',
+      });
+    } else if (
+      metrics.avgOpeningAccuracy !== null &&
+      metrics.avgOpeningAccuracy < metrics.targetAccuracy - 2
+    ) {
+      improvements.push({
+        title: `Raise Opening Accuracy from ${metrics.avgOpeningAccuracy}% → ${metrics.targetAccuracy}%`,
+        detail: `Your current average is ${metrics.avgOpeningAccuracy}% (${metrics.mistakesPerGame ?? 0} mistakes/game). Focus on playing active, safe moves and drilling your Mistake Queue rather than memorizing deep traps.`,
+        metricBadge: `Goal ${metrics.targetAccuracy}%`,
+        severity: metrics.avgOpeningAccuracy < 72 ? 'high' : 'medium',
+      });
+    }
+  }
 
   // 1. Best performing openings (strengths)
   const bestOpenings = stats
@@ -571,8 +734,25 @@ export function generatePersonalizedPlan(
     completed: false,
   });
 
-  // Task 5: Rated Test-Mode Sparring Check vs Stockfish
+  // Task 5: Blunder-Free High-Accuracy Milestone
   const targetElo = chooseTargetPresetElo(rating ?? settings.sparringElo);
+  tasks.push({
+    id: crypto.randomUUID(),
+    title: `Play 3 Blunder-Free Games (0 ??, ≥ ${metrics.targetAccuracy}% Accuracy)`,
+    why: `Reducing blunders and pushing opening accuracy toward ${metrics.targetAccuracy}% is the highest-ROI way to climb Elo. Play 3 games (vs Stockfish or scanned on Chess.com) with zero blunders and ≥ ${metrics.targetAccuracy}% opening accuracy—do a quick Checks/Captures/Threats scan before every move.`,
+    actionType: 'clean_accuracy_game',
+    actionLabel: 'Play Clean Game',
+    targetCount: 3,
+    currentCount: 0,
+    completed: false,
+    catalogId: primaryCatalog.id,
+    openingName: `${primaryCatalog.name}: ${primaryCatalog.variation}`,
+    playerColor: primaryColor,
+    targetElo,
+    targetAccuracy: metrics.targetAccuracy,
+  });
+
+  // Task 6: Rated Test-Mode Sparring Check vs Stockfish
   tasks.push({
     id: crypto.randomUUID(),
     title: `Complete 2 Rated Test-Mode Games vs Stockfish (~${targetElo} Elo)`,
@@ -656,6 +836,21 @@ export function evaluatePlanProgress(
       case 'play_test_game': {
         const testGames = gamesSinceStart.filter((g) => g.feedbackMode === 'test' || g.rated);
         current = testGames.length;
+        break;
+      }
+      case 'clean_accuracy_game': {
+        const minAcc = task.targetAccuracy ?? 80;
+        const cleanLocal = gamesSinceStart.filter(
+          (g) => g.blundersCount === 0 && g.openingAccuracy >= minAcc,
+        ).length;
+        const cleanCc = ccGames.filter(
+          (g) =>
+            g.analyzed &&
+            new Date(g.dateIso).getTime() >= planStartMs &&
+            (g.blundersCount ?? 0) === 0 &&
+            (g.openingAccuracy ?? 0) >= minAcc,
+        ).length;
+        current = cleanLocal + cleanCc;
         break;
       }
       case 'drill_mistakes': {
@@ -767,7 +962,9 @@ export function buildCoachReport(autoCreatePlanIfMissing = true): CoachResponse 
       `Across ${ccGames.length} Chess.com games, you score ${metrics.whiteWinRate}% as White and ${metrics.blackWinRate}% as Black.`,
     );
     if (metrics.avgOpeningAccuracy !== null) {
-      parts.push(`Your current average opening accuracy is ${metrics.avgOpeningAccuracy}%.`);
+      parts.push(
+        `Your opening accuracy averages ${metrics.avgOpeningAccuracy}% (goal: ${metrics.targetAccuracy}%) with ${metrics.blundersPerGame ?? 0} blunders & ${metrics.mistakesPerGame ?? 0} mistakes per game (${metrics.blunderFreeGameRate ?? 0}% blunder-free).`,
+      );
     }
     if (deltasSincePlanStart) {
       if (deltasSincePlanStart.accuracyDelta !== null && deltasSincePlanStart.accuracyDelta >= 1) {

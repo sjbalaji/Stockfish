@@ -7,6 +7,7 @@ import {
   Sparkles,
   CheckCircle2,
   SlidersHorizontal,
+  Trophy,
 } from 'lucide-react';
 import type {
   Difficulty,
@@ -44,6 +45,9 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | OpeningCategory>('all');
   const [sideFilter, setSideFilter] = useState<'all' | PlayerColor>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | Difficulty>('all');
+  const [gmTierFilter, setGmTierFilter] = useState<'all' | 'elite' | 'high-win'>('all');
+  const [triedOnly, setTriedOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'default' | 'gm_win_rate' | 'most_tried' | 'beginner_first' | 'eco'>('gm_win_rate');
 
   // Persistent launch preferences
   const [playSideOverride, setPlaySideOverride] = useState<'recommended' | PlayerColor>('recommended');
@@ -56,21 +60,59 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return openings.filter((o) => {
+    const list = openings.filter((o) => {
       if (categoryFilter !== 'all' && o.category !== categoryFilter) return false;
       if (sideFilter !== 'all' && o.recommendedSide !== sideFilter) return false;
       if (difficultyFilter !== 'all' && o.difficulty !== difficultyFilter) return false;
+      if (gmTierFilter !== 'all' && o.gmTier !== gmTierFilter) return false;
+      if (triedOnly && o.stats.triedCount <= 0) return false;
       if (
         q &&
         !o.name.toLowerCase().includes(q) &&
         !o.variation.toLowerCase().includes(q) &&
-        !o.eco.toLowerCase().includes(q)
+        !o.eco.toLowerCase().includes(q) &&
+        !(o.famousGMs ?? []).some((gm) => gm.toLowerCase().includes(q))
       ) {
         return false;
       }
       return true;
     });
-  }, [openings, search, categoryFilter, sideFilter, difficultyFilter]);
+
+    if (sortBy === 'gm_win_rate') {
+      return [...list].sort((a, b) => (b.gmWinRate ?? 50) - (a.gmWinRate ?? 50));
+    }
+    if (sortBy === 'most_tried') {
+      return [...list].sort((a, b) => {
+        if (b.stats.triedCount !== a.stats.triedCount) return b.stats.triedCount - a.stats.triedCount;
+        return b.stats.perfectCount - a.stats.perfectCount;
+      });
+    }
+    if (sortBy === 'beginner_first') {
+      const rank = { beginner: 0, intermediate: 1, advanced: 2 };
+      return [...list].sort((a, b) => rank[a.difficulty] - rank[b.difficulty]);
+    }
+    if (sortBy === 'eco') {
+      return [...list].sort((a, b) => a.eco.localeCompare(b.eco));
+    }
+    return list;
+  }, [openings, search, categoryFilter, sideFilter, difficultyFilter, gmTierFilter, triedOnly, sortBy]);
+
+  const practiceTotals = useMemo(() => {
+    let openingsTried = 0;
+    let totalTries = 0;
+    let totalPerfect = 0;
+    for (const o of openings) {
+      if (o.stats.triedCount > 0) openingsTried += 1;
+      totalTries += o.stats.triedCount;
+      totalPerfect += o.stats.perfectCount;
+    }
+    return { openingsTried, totalTries, totalPerfect };
+  }, [openings]);
+
+  const blackCount = useMemo(
+    () => openings.filter((o) => o.recommendedSide === 'b').length,
+    [openings],
+  );
 
   const activeOpening = useMemo(
     () => openings.find((o) => o.id === selectedId) ?? filtered[0] ?? openings[0],
@@ -221,10 +263,32 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search Italian, Sicilian, Queen's Gambit, ECO..."
+                placeholder="Search opening, variation, ECO, or GM (e.g. Carlsen)..."
                 className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (sideFilter === 'b' && sortBy === 'gm_win_rate') {
+                  setSideFilter('all');
+                } else {
+                  setSideFilter('b');
+                  setPlaySideOverride('b');
+                  setSortBy('gm_win_rate');
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition ${
+                sideFilter === 'b'
+                  ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                  : 'bg-slate-900 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/15'
+              }`}
+              title="Browse top 100+ Grandmaster Black openings ranked by win rate"
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              Top {blackCount} GM Black
+            </button>
 
             <select
               value={categoryFilter}
@@ -243,9 +307,9 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
               onChange={(e) => setSideFilter(e.target.value as 'all' | PlayerColor)}
               className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200"
             >
-              <option value="all">All Sides</option>
+              <option value="all">All Sides ({openings.length})</option>
               <option value="w">White Repertoire</option>
-              <option value="b">Black Repertoire</option>
+              <option value="b">Black Repertoire ({blackCount})</option>
             </select>
 
             <select
@@ -258,6 +322,56 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
               <option value="intermediate">Intermediate</option>
               <option value="advanced">Advanced</option>
             </select>
+
+            <select
+              value={gmTierFilter}
+              onChange={(e) => setGmTierFilter(e.target.value as 'all' | 'elite' | 'high-win')}
+              className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200"
+            >
+              <option value="all">All GM Tiers</option>
+              <option value="elite">Elite GM Mainlines</option>
+              <option value="high-win">High Win-Rate Weapons</option>
+            </select>
+
+            <select
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(
+                  e.target.value as 'default' | 'gm_win_rate' | 'most_tried' | 'beginner_first' | 'eco',
+                )
+              }
+              className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200"
+            >
+              <option value="gm_win_rate">Sort: Highest GM Win %</option>
+              <option value="most_tried">Sort: Most Tried</option>
+              <option value="default">Sort: Default</option>
+              <option value="beginner_first">Sort: Beginner First</option>
+              <option value="eco">Sort: ECO Code</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setTriedOnly((v) => !v)}
+              className={`px-2.5 py-2 rounded-lg text-xs font-semibold border transition ${
+                triedOnly
+                  ? 'bg-amber-400 text-slate-950 border-amber-300'
+                  : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+              title="Show only openings you have tried"
+            >
+              Tried ({practiceTotals.openingsTried})
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-0.5">
+            <span>
+              Showing <strong className="text-slate-200">{filtered.length}</strong> of {openings.length} curated openings ({blackCount} GM Black defenses)
+            </span>
+            <span>
+              Practiced: <strong className="text-white">{practiceTotals.openingsTried}</strong> opening{practiceTotals.openingsTried === 1 ? '' : 's'} •{' '}
+              <strong className="text-sky-300">{practiceTotals.totalTries}</strong> tried •{' '}
+              <strong className="text-amber-300">★ {practiceTotals.totalPerfect}</strong> perfect
+            </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[640px] overflow-y-auto pr-1">
@@ -301,9 +415,30 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
                     <span className="px-2 py-0.5 rounded bg-slate-950 text-slate-300 border border-slate-800">
                       Main: {o.recommendedSide === 'w' ? '♔ White' : '♚ Black'}
                     </span>
+                    {o.gmWinRate && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
+                        GM {o.gmWinRate}%
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded bg-slate-950 text-slate-400 border border-slate-800">
-                      {Math.ceil(o.moves.length / 2)} moves
+                      {Math.ceil(o.moves.length / 2)}m
                     </span>
+                    {o.stats.triedCount > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-200 border border-indigo-500/30 font-semibold">
+                        Tried: {o.stats.triedCount}
+                      </span>
+                    )}
+                    {o.stats.triedCount > 0 && (
+                      <span
+                        className={`px-2 py-0.5 rounded border font-semibold ${
+                          o.stats.perfectCount > 0
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                            : 'bg-slate-950 text-slate-400 border-slate-800'
+                        }`}
+                      >
+                        ★ Perfect: {o.stats.perfectCount}
+                      </span>
+                    )}
                     {o.stats.chessComWinRate !== null && (
                       <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
                         Chess.com: {o.stats.chessComWinRate}% ({o.stats.chessComGames}g)
@@ -315,6 +450,11 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
                       </span>
                     )}
                   </div>
+                  {o.famousGMs && o.famousGMs.length > 0 && (
+                    <div className="text-[10px] text-slate-500 mt-1.5 truncate">
+                      GMs: {o.famousGMs.join(', ')}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -326,10 +466,17 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
           {activeOpening && (
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 sticky top-4 space-y-4 shadow-xl">
               <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">
-                    ECO {activeOpening.eco}
-                  </span>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">
+                      ECO {activeOpening.eco}
+                    </span>
+                    {activeOpening.gmWinRate && (
+                      <span className="text-xs font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded">
+                        GM Score: {activeOpening.gmWinRate}%
+                      </span>
+                    )}
+                  </div>
                   <span className="text-xs text-slate-400">
                     Playing as:{' '}
                     <strong className="text-white">
@@ -339,7 +486,30 @@ export const OpeningBrowser: React.FC<OpeningBrowserProps> = ({
                 </div>
                 <h2 className="text-xl font-bold text-white mt-2">{activeOpening.name}</h2>
                 <p className="text-sm text-emerald-300 font-medium">{activeOpening.variation}</p>
+                {activeOpening.famousGMs && activeOpening.famousGMs.length > 0 && (
+                  <p className="text-[11px] text-amber-300/90 mt-1">
+                    Played by: <strong>{activeOpening.famousGMs.join(' • ')}</strong>
+                  </p>
+                )}
                 <p className="text-xs text-slate-300 mt-2 leading-relaxed">{activeOpening.summary}</p>
+                <div className="mt-3 grid grid-cols-3 gap-2 text-center bg-slate-950/90 border border-slate-800 rounded-lg p-2">
+                  <div>
+                    <div className="text-[10px] uppercase text-slate-500">Tried</div>
+                    <div className="text-sm font-bold text-white">{activeOpening.stats.triedCount}</div>
+                  </div>
+                  <div className="border-x border-slate-800">
+                    <div className="text-[10px] uppercase text-slate-500">Perfect</div>
+                    <div className="text-sm font-bold text-amber-300">★ {activeOpening.stats.perfectCount}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase text-slate-500">Perfect %</div>
+                    <div className="text-sm font-bold text-emerald-400">
+                      {activeOpening.stats.triedCount > 0
+                        ? `${Math.round((activeOpening.stats.perfectCount / activeOpening.stats.triedCount) * 100)}%`
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* Book Move Preview */}
