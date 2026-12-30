@@ -175,6 +175,14 @@ export const CoachChatTab: React.FC<CoachChatTabProps> = ({ coach, boardContext 
     );
 
     if (boardContext?.fen) {
+      const moveMatch = boardContext.evalSummary?.match(
+        /^Move\s+(\S+)\s+\(([^)]+)\),\s+Best:\s+(\S+)/,
+      );
+      if (moveMatch && moveMatch[1] !== moveMatch[3] && moveMatch[2] !== 'book' && moveMatch[2] !== 'best') {
+        prompts.unshift(
+          `In my current board (${boardContext.openingName ?? 'drill'}), I played ${moveMatch[1]} (${moveMatch[2]}), while best was ${moveMatch[3]}. Why is ${moveMatch[1]} not the best move here?`,
+        );
+      }
       prompts.push(
         `Explain my current board position (${boardContext.openingName ?? 'active game'}) and what my best next plan is.`,
       );

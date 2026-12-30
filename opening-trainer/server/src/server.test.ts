@@ -106,10 +106,11 @@ test('SM-2 Spaced Repetition: interval progression, reset on fail, and easeFacto
   assert.equal(card.repetitions, 3);
   assert.ok(card.intervalDays >= 7);
 
-  // Fail -> resets repetitions to 0 and interval to 1
+  // Fail -> resets repetitions to 0 and keeps card due immediately (intervalDays = 0)
   card = scheduleSm2(card, false, false, now);
   assert.equal(card.repetitions, 0);
-  assert.equal(card.intervalDays, 1);
+  assert.equal(card.intervalDays, 0);
+  assert.equal(isCardDue(card, now), true);
   assert.ok(card.easeFactor >= 1.3);
 });
 

@@ -33,6 +33,12 @@ interface MistakeMoveChatProps {
   } | null;
   refutationStep: number | null;
   hintComparison: HintComparison | null;
+  attemptResult?: {
+    passed: boolean;
+    feedback: string;
+    attemptedUci: string;
+    attemptedSan: string;
+  } | null;
 }
 
 export function renderInlineMarkdown(text: string): React.ReactNode {
@@ -101,6 +107,7 @@ export const MistakeMoveChat: React.FC<MistakeMoveChatProps> = ({
   linePreview,
   refutationStep,
   hintComparison,
+  attemptResult,
 }) => {
   const [threads, setThreads] = useState<Record<string, InlineChatMsg[]>>({});
   const [input, setInput] = useState('');
@@ -187,6 +194,13 @@ export const MistakeMoveChat: React.FC<MistakeMoveChatProps> = ({
     if (activeCard.explanation) {
       detailLines.push(`Stockfish Summary: ${activeCard.explanation}`);
     }
+    if (attemptResult) {
+      detailLines.push(
+        `Student's Move Attempted Just Now in Drill: ${attemptResult.attemptedSan} (${
+          attemptResult.passed ? 'Passed' : 'Not the best move'
+        } — ${attemptResult.feedback})`,
+      );
+    }
     if (activeStepInfo.currentMove) {
       detailLines.push(
         `Student is currently inspecting "${activeStepInfo.badge}". Full line being viewed: ${activeStepInfo.fullLineSan.join(' ')}. Move just played on screen: ${activeStepInfo.currentMove}${
@@ -218,7 +232,23 @@ export const MistakeMoveChat: React.FC<MistakeMoveChatProps> = ({
   };
 
   const quickQuestions = useMemo(() => {
-    const list: Array<{ label: string; prompt: string }> = [];
+    const list: Array<{ label: string; prompt: string; highlight?: boolean }> = [];
+
+    if (attemptResult && attemptResult.attemptedSan !== activeCard.bestMoveSan) {
+      if (!attemptResult.passed) {
+        list.push({
+          label: `Why is ${attemptResult.attemptedSan} not the best move?`,
+          prompt: `In this drill position, I just played ${attemptResult.attemptedSan}, which wasn't the best move (best was ${activeCard.bestMoveSan}). Why is ${attemptResult.attemptedSan} not the best move here, what concrete drawback does it have, and how is ${activeCard.bestMoveSan} better?`,
+          highlight: true,
+        });
+      } else {
+        list.push({
+          label: `Why is ${activeCard.bestMoveSan} better than ${attemptResult.attemptedSan}?`,
+          prompt: `I played ${attemptResult.attemptedSan} in this drill (which was accepted), while Stockfish's #1 move is ${activeCard.bestMoveSan}. Why is ${activeCard.bestMoveSan} slightly stronger than ${attemptResult.attemptedSan}?`,
+          highlight: true,
+        });
+      }
+    }
 
     if (activeStepInfo.currentMove) {
       list.push({
@@ -243,12 +273,12 @@ export const MistakeMoveChat: React.FC<MistakeMoveChatProps> = ({
       });
     }
 
-    if (revealPlayedMove && revealBestMove) {
+    if (revealPlayedMove && revealBestMove && activeCard.playedMoveSan !== attemptResult?.attemptedSan) {
       list.push({
         label: `Why ${activeCard.bestMoveSan} > ${activeCard.playedMoveSan}?`,
         prompt: `Why is ${activeCard.bestMoveSan} so much better than my old move ${activeCard.playedMoveSan}? What concrete problem does ${activeCard.playedMoveSan} create?`,
       });
-    } else if (revealPlayedMove) {
+    } else if (revealPlayedMove && !revealBestMove) {
       list.push({
         label: `Why does ${activeCard.playedMoveSan} fail?`,
         prompt: `Why is ${activeCard.playedMoveSan} bad in this position? Explain the opponent's refutation plan in plain English.`,
@@ -262,8 +292,8 @@ export const MistakeMoveChat: React.FC<MistakeMoveChatProps> = ({
       });
     }
 
-    return list.slice(0, 4);
-  }, [activeStepInfo, activeCard, revealBestMove, revealPlayedMove, linePreview]);
+    return list.slice(0, 5);
+  }, [activeStepInfo, activeCard, revealBestMove, revealPlayedMove, linePreview, attemptResult]);
 
   const sendQuestion = async (questionText: string) => {
     const trimmed = questionText.trim();
@@ -379,9 +409,15 @@ export const MistakeMoveChat: React.FC<MistakeMoveChatProps> = ({
                 type="button"
                 disabled={sending}
                 onClick={() => void sendQuestion(q.prompt)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 border border-emerald-500/30 text-[11px] font-medium transition disabled:opacity-50"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition disabled:opacity-50 ${
+                  q.highlight
+                    ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-500/40 font-semibold'
+                    : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 border-emerald-500/30'
+                }`}
               >
-                <Sparkles className="w-3 h-3 text-emerald-400 shrink-0" />
+                <Sparkles
+                  className={`w-3 h-3 shrink-0 ${q.highlight ? 'text-amber-400' : 'text-emerald-400'}`}
+                />
                 <span>{q.label}</span>
               </button>
             ))}

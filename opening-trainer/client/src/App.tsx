@@ -825,6 +825,8 @@ export function App() {
         <div className={activeTab === 'coach' ? 'block' : 'hidden'}>
           <CoachTab
             coach={coach}
+            accuracyTimeline={progress?.accuracyTimeline ?? []}
+            trainingStartedAt={progress?.summary.trainingStartedAt}
             dueVariations={dueVariations}
             fixQueueItems={coachFixQueueItems}
             fixQueueCompletedIds={fixQueueCompletedIds}

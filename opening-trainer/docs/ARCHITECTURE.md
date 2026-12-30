@@ -1,4 +1,4 @@
-# OpeningForge Architecture (`v0.2.1`)
+# OpeningForge Architecture (`v0.2.2`)
 
 This document describes the system architecture, component boundaries, engine integration, data flow, and security/privacy model of **OpeningForge**.
 

@@ -302,6 +302,13 @@ export interface OpeningPerformanceStat {
   source: 'chesscom' | 'local' | 'combined';
 }
 
+export interface DrillStreakStats {
+  noHintCurrent: number;
+  noHintBest: number;
+  withHintCurrent: number;
+  withHintBest: number;
+}
+
 export interface TrainerSettings {
   sparringElo: number;
   sparringGamesPlayed: number;
@@ -312,6 +319,7 @@ export interface TrainerSettings {
   agyEffort?: 'low' | 'medium' | 'high';
   geminiApiKey?: string;
   geminiModel?: string;
+  drillStreaks?: DrillStreakStats;
 }
 
 export interface CoachChatBoardContext {

@@ -1,4 +1,4 @@
-# OpeningForge — Stockfish Chess Opening Trainer (`v0.2.1`)
+# OpeningForge — Stockfish Chess Opening Trainer (`v0.2.2`)
 
 **OpeningForge** is a local-first chess opening trainer powered by your compiled native **Stockfish** binary, integrated with the **Chess.com Public Data API**, **SM-2 spaced repetition**, **adaptive variation training**, and an interactive **Coach Chat** (powered by local Antigravity `agy` CLI or Gemini API).
 

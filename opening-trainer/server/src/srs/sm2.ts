@@ -18,20 +18,34 @@ export function scheduleSm2(
   passed: boolean,
   usedHint = false,
   now: Date = new Date(),
+  usedBest = false,
 ): MistakeCard {
+  // If user revealed the best move directly (B), treat as guided review without advancing mastery streak
+  if (usedBest) {
+    return {
+      ...card,
+      repetitions: 0,
+      intervalDays: 0,
+      nextReviewAt: now.toISOString(),
+      lastReviewedAt: now.toISOString(),
+      timesSeen: card.timesSeen + 1,
+    };
+  }
+
   const quality = !passed ? 1 : usedHint ? 3 : 5;
   let { repetitions, intervalDays, easeFactor } = card;
 
   if (quality < 3) {
+    // Keep failed cards due immediately so they don't get marked "Done • In 1d"
     repetitions = 0;
-    intervalDays = 1;
+    intervalDays = 0;
   } else {
     if (repetitions === 0) {
       intervalDays = 1;
     } else if (repetitions === 1) {
       intervalDays = 3;
     } else {
-      intervalDays = Math.round(intervalDays * easeFactor);
+      intervalDays = Math.round(Math.max(1, intervalDays) * easeFactor);
     }
     repetitions += 1;
   }

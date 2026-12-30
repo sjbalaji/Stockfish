@@ -138,6 +138,13 @@ export interface PositionalCue {
   focusArea: string;
 }
 
+export interface DrillStreakStats {
+  noHintCurrent: number;
+  noHintBest: number;
+  withHintCurrent: number;
+  withHintBest: number;
+}
+
 export interface MistakeCard {
   id: string;
   fen: string;
@@ -325,7 +332,15 @@ export interface ProgressResponse {
     'rapid' | 'blitz' | 'bullet' | 'daily',
     Array<{ timestamp: string; elo: number; result: string; openingName: string }>
   >;
-  accuracyTimeline: Array<{ ts: string; acc: number; elo: number; source: 'local' | 'chesscom' }>;
+  accuracyTimeline: Array<{
+    ts: string;
+    acc: number;
+    elo: number;
+    source: 'local' | 'chesscom';
+    openingName?: string;
+    blunders?: number;
+    mistakes?: number;
+  }>;
   openingStats: OpeningPerformanceStat[];
   openingPracticeStats: OpeningPracticeStat[];
   recommendations: CoachingRecommendation[];

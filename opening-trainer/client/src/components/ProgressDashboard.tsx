@@ -11,6 +11,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { OpeningAccuracyGraph } from './OpeningAccuracyGraph';
 import type { LocalGameRecord, PlayerColor, ProgressResponse } from '../types';
 
 interface ProgressDashboardProps {
@@ -376,33 +377,24 @@ export const ProgressDashboard: React.FC<ProgressDashboardProps> = ({
 
           {renderRatingChart()}
 
-          {/* Accuracy mini trend */}
-          {accuracyTimeline.length >= 2 && (
-            <div className="pt-2 border-t border-slate-800">
-              <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-                <span className="font-medium">Opening Accuracy Trend (Last {accuracyTimeline.length} Analyzed Games)</span>
-                <span className="text-emerald-400 font-semibold">
-                  Latest: {accuracyTimeline[accuracyTimeline.length - 1].acc}%
-                </span>
-              </div>
-              <div className="flex items-end gap-1 h-12 bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-                {accuracyTimeline.slice(-40).map((pt, i) => (
-                  <div
-                    key={i}
-                    title={`${new Date(pt.ts).toLocaleDateString()} — ${pt.acc}% (${pt.source})`}
-                    className={`flex-1 rounded-t ${
-                      pt.acc >= 85
-                        ? 'bg-emerald-500/80'
-                        : pt.acc >= 70
-                          ? 'bg-amber-400/80'
-                          : 'bg-rose-500/80'
-                    }`}
-                    style={{ height: `${Math.max(12, pt.acc)}%` }}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
+          {/* Opening Accuracy Change Line Graph */}
+          <div className="pt-3 border-t border-slate-800">
+            <OpeningAccuracyGraph
+              points={accuracyTimeline}
+              targetAccuracy={
+                summary.avgOpeningAccuracy === null
+                  ? 80
+                  : summary.avgOpeningAccuracy < 72
+                    ? 78
+                    : summary.avgOpeningAccuracy < 80
+                      ? 84
+                      : summary.avgOpeningAccuracy < 86
+                        ? 88
+                        : 92
+              }
+              trainingStartedAt={summary.trainingStartedAt}
+            />
+          </div>
         </div>
 
         {/* Personalized Focus Areas */}

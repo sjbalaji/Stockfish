@@ -101,13 +101,41 @@ export function backfillPositionalCues(cards: MistakeCard[], force = false): {
   return { cards, updatedCount };
 }
 
+/**
+ * Repairs cards that previously failed under old SM-2 logic (repetitions=0, timesSolved=0,
+ * yet nextReviewAt pushed 1 day ahead) so missed puzzles stay Due now.
+ */
+function repairFailedDueDates(cards: MistakeCard[]): MistakeCard[] {
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  let changed = false;
+  for (const c of cards) {
+    if (
+      c.timesSeen > 0 &&
+      c.repetitions === 0 &&
+      c.timesSolved === 0 &&
+      new Date(c.nextReviewAt).getTime() > now
+    ) {
+      c.intervalDays = 0;
+      c.nextReviewAt = nowIso;
+      changed = true;
+    }
+  }
+  if (changed) {
+    store.saveMistakes(cards);
+  }
+  return cards;
+}
+
 mistakesRouter.get('/', (req, res) => {
   const { source, color, classification } = req.query as {
     source?: string;
     color?: string;
     classification?: string;
   };
-  let cards = backfillPositionalCues(backfillLastOpponentMoves(store.getMistakes())).cards;
+  let cards = repairFailedDueDates(
+    backfillPositionalCues(backfillLastOpponentMoves(store.getMistakes())).cards,
+  );
   if (source && source !== 'all') {
     cards = cards.filter((c) => c.source === source);
   }
@@ -127,6 +155,7 @@ mistakesRouter.get('/', (req, res) => {
     dueCount,
     masteredCount,
     totalCount: cards.length,
+    streaks: store.getDrillStreaks(),
   });
 });
 
@@ -206,9 +235,44 @@ mistakesRouter.post('/', (req, res) => {
   res.status(201).json({ mistake: card });
 });
 
+mistakesRouter.post('/streaks/event', (req, res) => {
+  const { event } = (req.body ?? {}) as { event?: 'used_cue' | 'used_hint' | 'used_best' };
+  const current = store.getDrillStreaks();
+  if (event === 'used_best' || event === 'used_hint') {
+    const next = store.saveDrillStreaks({
+      ...current,
+      noHintCurrent: 0,
+      withHintCurrent: 0,
+    });
+    res.json({ streaks: next });
+    return;
+  }
+  if (event === 'used_cue') {
+    const next = store.saveDrillStreaks({
+      ...current,
+      noHintCurrent: 0,
+    });
+    res.json({ streaks: next });
+    return;
+  }
+  res.status(400).json({ error: 'event must be "used_cue", "used_hint", or "used_best"' });
+});
+
 mistakesRouter.post('/:id/attempt', async (req, res) => {
   const { id } = req.params;
-  const { moveUci, usedHint = false } = req.body as { moveUci: string; usedHint?: boolean };
+  const {
+    moveUci,
+    usedCue = false,
+    usedHint = false,
+    usedBest = false,
+    countStreak = true,
+  } = req.body as {
+    moveUci: string;
+    usedCue?: boolean;
+    usedHint?: boolean;
+    usedBest?: boolean;
+    countStreak?: boolean;
+  };
 
   const cards = store.getMistakes();
   const card = cards.find((c) => c.id === id);
@@ -252,14 +316,36 @@ mistakesRouter.post('/:id/attempt', async (req, res) => {
     }
   }
 
-  const updated = scheduleSm2(card, passed, usedHint);
+  const updated = scheduleSm2(card, passed, usedHint, new Date(), usedBest);
   store.updateMistake(updated);
+
+  // Update dual drill solve streaks:
+  // 1. Clean Streak (no S, no H, no B)
+  // 2. Positional Clue Streak (S allowed; no H, no B)
+  // If H or B was used or attempt failed, BOTH streaks reset to 0.
+  const prevStreaks = store.getDrillStreaks();
+  let nextStreaks = { ...prevStreaks };
+  if (usedBest || usedHint || !passed) {
+    nextStreaks.noHintCurrent = 0;
+    nextStreaks.withHintCurrent = 0;
+  } else if (passed && countStreak) {
+    nextStreaks.withHintCurrent += 1;
+    nextStreaks.withHintBest = Math.max(nextStreaks.withHintBest, nextStreaks.withHintCurrent);
+    if (usedCue) {
+      nextStreaks.noHintCurrent = 0;
+    } else {
+      nextStreaks.noHintCurrent += 1;
+      nextStreaks.noHintBest = Math.max(nextStreaks.noHintBest, nextStreaks.noHintCurrent);
+    }
+  }
+  nextStreaks = store.saveDrillStreaks(nextStreaks);
 
   res.json({
     passed,
     feedback,
     attemptedSan: applied.san,
     mistake: updated,
+    streaks: nextStreaks,
   });
 });
 

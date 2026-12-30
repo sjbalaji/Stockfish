@@ -6,6 +6,7 @@ import type {
   CoachChatState,
   CoachCheckIn,
   CoachResponse,
+  DrillStreakStats,
   FeedbackMode,
   HintComparison,
   LocalGameRecord,
@@ -163,6 +164,7 @@ export const api = {
       dueCount: number;
       masteredCount: number;
       totalCount: number;
+      streaks: DrillStreakStats;
     }>(`/api/mistakes${suffix}`);
   },
 
@@ -173,15 +175,30 @@ export const api = {
     });
   },
 
-  attemptMistake(id: string, moveUci: string, usedHint = false) {
+  attemptMistake(
+    id: string,
+    moveUci: string,
+    usedCue = false,
+    usedHint = false,
+    usedBest = false,
+    countStreak = true,
+  ) {
     return request<{
       passed: boolean;
       feedback: string;
       attemptedSan: string;
       mistake: MistakeCard;
+      streaks: DrillStreakStats;
     }>(`/api/mistakes/${encodeURIComponent(id)}/attempt`, {
       method: 'POST',
-      body: JSON.stringify({ moveUci, usedHint }),
+      body: JSON.stringify({ moveUci, usedCue, usedHint, usedBest, countStreak }),
+    });
+  },
+
+  recordMistakeStreakEvent(event: 'used_cue' | 'used_hint' | 'used_best') {
+    return request<{ streaks: DrillStreakStats }>('/api/mistakes/streaks/event', {
+      method: 'POST',
+      body: JSON.stringify({ event }),
     });
   },
 

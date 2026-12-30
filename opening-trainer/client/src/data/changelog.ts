@@ -15,15 +15,49 @@ export interface ChangelogRelease {
   entries: ChangelogEntry[];
 }
 
-export const CURRENT_VERSION = 'v0.2.1';
-export const LAST_RELEASE_TAG = 'v0.2';
+export const CURRENT_VERSION = 'v0.2.2';
+export const LAST_RELEASE_TAG = 'v0.2.1';
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: 'v0.2.2',
+    previousVersion: 'v0.2.1',
+    date: 'Dec 29, 2026',
+    badge: 'New since v0.2.1',
+    summary:
+      'Dual solve streaks, queue mastery filters, interactive Opening Accuracy trend graph, SM-2 fail fix, and contextual drill move Q&A suggestions.',
+    entries: [
+      {
+        category: 'Coach',
+        title: 'Interactive Opening Accuracy Change Graph (Progress & Coach)',
+        detail:
+          'Added a full SVG line + area chart plotting per-game opening accuracy alongside a 5-game rolling average, goal line, hover inspector (date, opening, blunders/mistakes), and All / Chess.com / Local filters.',
+      },
+      {
+        category: 'Mistakes',
+        title: 'Dual Persistent Solve Streaks (No Clue vs. With S Clue)',
+        detail:
+          'Tracks two streaks + all-time Bests: Streak (No Clue) and Streak (With S Clue). Using H or B before solving—or missing a puzzle—resets both streaks. Relabeled per-card counter to Card Mastery (X/3) and fixed SM-2 so missed puzzles stay Due now instead of In 1d.',
+      },
+      {
+        category: 'Mistakes',
+        title: 'Quick Queue Filter Pills (New / Due Reviews / Almost Mastered 2/3)',
+        detail:
+          'Switch between All, New (0/3), Due Reviews (1–2/3), and Almost Mastered (2/3) right inside Mistake Trainer so you can finish cards 1 solve away from Mastered (3+).',
+      },
+      {
+        category: 'Mistakes',
+        title: '"Why is <move> not the best move?" Chat Recommendation Chip',
+        detail:
+          'Whenever you play a non-best move in Mistake Drill or Guided Drill, automatically surfaces a 1-click Coach Chat suggestion chip explaining its drawback vs. the best move.',
+      },
+    ],
+  },
   {
     version: 'v0.2.1',
     previousVersion: 'v0.2',
     date: 'Dec 27, 2026',
-    badge: 'New since v0.2',
+    badge: 'Polish & CI',
     summary:
       'GitHub-ready documentation, CI test workflow, portable macOS app launcher, and synced package version metadata.',
     entries: [

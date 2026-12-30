@@ -25,6 +25,7 @@ import {
   Target,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { OpeningAccuracyGraph, type AccuracyPoint } from './OpeningAccuracyGraph';
 import type { CoachFixQueueItem } from '../utils/coachFixQueue';
 import type {
   CoachColorBreakdown,
@@ -36,6 +37,8 @@ import type {
 
 interface CoachTabProps {
   coach: CoachResponse | null;
+  accuracyTimeline?: AccuracyPoint[];
+  trainingStartedAt?: string;
   dueVariations?: RepertoireVariation[];
   fixQueueItems?: CoachFixQueueItem[];
   fixQueueCompletedIds?: string[];
@@ -55,6 +58,8 @@ interface CoachTabProps {
 
 export const CoachTab: React.FC<CoachTabProps> = ({
   coach,
+  accuracyTimeline = [],
+  trainingStartedAt,
   dueVariations = [],
   fixQueueItems = [],
   fixQueueCompletedIds = [],
@@ -1085,6 +1090,16 @@ export const CoachTab: React.FC<CoachTabProps> = ({
               3. Checks &amp; captures?
             </span>
           </div>
+        </div>
+
+        {/* Interactive Opening Accuracy Change Graph */}
+        <div className="pt-2 border-t border-slate-800/80">
+          <OpeningAccuracyGraph
+            points={accuracyTimeline}
+            targetAccuracy={metrics.targetAccuracy}
+            trainingStartedAt={trainingStartedAt}
+            compact
+          />
         </div>
       </div>
 

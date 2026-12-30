@@ -9,6 +9,7 @@ import type {
   ChessComProfile,
   CoachChatMessage,
   CoachStateStore,
+  DrillStreakStats,
   EloSnapshot,
   LocalGameRecord,
   MistakeCard,
@@ -79,6 +80,21 @@ export const store = {
     const next = { ...this.getSettings(), ...patch };
     writeJsonAtomic('settings.json', next);
     return next;
+  },
+
+  getDrillStreaks(): DrillStreakStats {
+    const saved = this.getSettings().drillStreaks;
+    return {
+      noHintCurrent: saved?.noHintCurrent ?? 0,
+      noHintBest: saved?.noHintBest ?? 0,
+      withHintCurrent: saved?.withHintCurrent ?? 0,
+      withHintBest: saved?.withHintBest ?? 0,
+    };
+  },
+
+  saveDrillStreaks(streaks: DrillStreakStats): DrillStreakStats {
+    this.updateSettings({ drillStreaks: streaks });
+    return streaks;
   },
 
   // --- Mistakes (SM-2 Bank) ---

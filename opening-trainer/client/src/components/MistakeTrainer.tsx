@@ -22,7 +22,7 @@ import { HintCard } from './HintCard';
 import { MistakeMoveChat, renderInlineMarkdown } from './MistakeMoveChat';
 import { buildWhyBadTextHint } from '../utils/whyBadHint';
 import { api } from '../api/client';
-import type { BoardArrow, HintComparison, MistakeCard } from '../types';
+import type { BoardArrow, DrillStreakStats, HintComparison, MistakeCard } from '../types';
 
 interface MistakeTrainerProps {
   onDataChanged: () => void;
@@ -38,14 +38,24 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
   const [cards, setCards] = useState<MistakeCard[]>([]);
   const [dueCount, setDueCount] = useState(0);
   const [masteredCount, setMasteredCount] = useState(0);
+  const [streaks, setStreaks] = useState<DrillStreakStats>({
+    noHintCurrent: 0,
+    noHintBest: 0,
+    withHintCurrent: 0,
+    withHintBest: 0,
+  });
   const [loading, setLoading] = useState(true);
 
   const [sourceFilter, setSourceFilter] = useState<'all' | 'local' | 'chesscom'>('all');
   const [colorFilter, setColorFilter] = useState<'all' | 'w' | 'b'>('all');
+  const [queueFilter, setQueueFilter] = useState<'all' | 'new' | 'reviews_due' | 'almost_mastered'>('all');
   const [hideOldMistake, setHideOldMistake] = useState(true);
 
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
+  const [usedCue, setUsedCue] = useState(false);
   const [usedHint, setUsedHint] = useState(false);
+  const [usedBest, setUsedBest] = useState(false);
+  const [passedCardIdsInSession, setPassedCardIdsInSession] = useState<Record<string, boolean>>({});
   const [showTextHint, setShowTextHint] = useState(false);
   const [showPositionalCue, setShowPositionalCue] = useState(false);
   const [loadingCoachClue, setLoadingCoachClue] = useState(false);
@@ -104,6 +114,7 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
       setCards(ordered);
       setDueCount(data.dueCount);
       setMasteredCount(data.masteredCount);
+      if (data.streaks) setStreaks(data.streaks);
 
       if (ordered.length > 0) {
         const currentStillExists = ordered.some((c) => c.id === activeCardId);
@@ -128,6 +139,7 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
     if (!focusMistake?.id) return;
     if (sourceFilter !== 'all') setSourceFilter('all');
     if (colorFilter !== 'all') setColorFilter('all');
+    if (queueFilter !== 'all') setQueueFilter('all');
     setActiveCardId(focusMistake.id);
     setAttemptResult(null);
     setHintArrow(null);
@@ -135,16 +147,66 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
     setShowTextHint(false);
     setShowPositionalCue(false);
     setShowPlayedArrow(false);
+    setUsedCue(false);
     setUsedHint(false);
+    setUsedBest(false);
     setRefutationStep(null);
     setLinePreview(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusMistake]);
 
-  const activeCard = useMemo(
-    () => cards.find((c) => c.id === activeCardId) ?? cards[0] ?? null,
-    [cards, activeCardId],
+  const queueCounts = useMemo(() => {
+    const now = Date.now();
+    let newCount = 0;
+    let reviewsDueCount = 0;
+    let almostMasteredCount = 0;
+    for (const c of cards) {
+      const isDue = new Date(c.nextReviewAt).getTime() <= now;
+      if (!isDue) continue;
+      if (c.timesSeen === 0) newCount += 1;
+      if (c.repetitions >= 1 && c.repetitions < 3) reviewsDueCount += 1;
+      if (c.repetitions === 2) almostMasteredCount += 1;
+    }
+    return { newCount, reviewsDueCount, almostMasteredCount };
+  }, [cards]);
+
+  const filterCardsForQueue = (
+    list: MistakeCard[],
+    filter: 'all' | 'new' | 'reviews_due' | 'almost_mastered',
+  ): MistakeCard[] => {
+    const now = Date.now();
+    if (filter === 'all') return list;
+    if (filter === 'new') {
+      return list.filter((c) => c.timesSeen === 0 && new Date(c.nextReviewAt).getTime() <= now);
+    }
+    if (filter === 'reviews_due') {
+      return list
+        .filter(
+          (c) => c.repetitions >= 1 && c.repetitions < 3 && new Date(c.nextReviewAt).getTime() <= now,
+        )
+        .sort((a, b) => b.repetitions - a.repetitions);
+    }
+    return list.filter((c) => c.repetitions === 2 && new Date(c.nextReviewAt).getTime() <= now);
+  };
+
+  const visibleCards = useMemo(
+    () => filterCardsForQueue(cards, queueFilter),
+    [cards, queueFilter],
   );
+
+  const activeCard = useMemo(
+    () => cards.find((c) => c.id === activeCardId) ?? visibleCards[0] ?? cards[0] ?? null,
+    [cards, visibleCards, activeCardId],
+  );
+
+  const handleChangeQueueFilter = (next: 'all' | 'new' | 'reviews_due' | 'almost_mastered') => {
+    setQueueFilter(next);
+    const filtered = filterCardsForQueue(cards, next);
+    if (filtered.length > 0) {
+      setActiveCardId(filtered[0].id);
+      resetCurrentDrill();
+    }
+  };
 
   const whyBadHint = useMemo(
     () => (activeCard ? buildWhyBadTextHint(activeCard) : null),
@@ -159,7 +221,9 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
     setShowPlayedArrow(false);
     setHintArrow(null);
     setHintComparison(null);
+    setUsedCue(false);
     setUsedHint(false);
+    setUsedBest(false);
     setRefutationStep(null);
     setLinePreview(null);
   };
@@ -240,8 +304,18 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
     if (!activeCard) return;
     setShowPositionalCue((prev) => {
       const next = !prev;
-      if (next && !activeCard.coachPositionalClue) {
-        void ensureCoachPositionalClue(activeCard);
+      if (next) {
+        if (!attemptResult) {
+          setUsedCue(true);
+          setStreaks((s) => ({ ...s, noHintCurrent: 0 }));
+          void api
+            .recordMistakeStreakEvent('used_cue')
+            .then((res) => setStreaks(res.streaks))
+            .catch(() => {});
+        }
+        if (!activeCard.coachPositionalClue) {
+          void ensureCoachPositionalClue(activeCard);
+        }
       }
       return next;
     });
@@ -256,6 +330,13 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
       return;
     }
     setUsedHint(true);
+    if (!attemptResult) {
+      setStreaks((prev) => ({ ...prev, noHintCurrent: 0, withHintCurrent: 0 }));
+      void api
+        .recordMistakeStreakEvent('used_hint')
+        .then((res) => setStreaks(res.streaks))
+        .catch(() => {});
+    }
     setHintArrow({
       from: activeCard.bestMoveUci.slice(0, 2),
       to: activeCard.bestMoveUci.slice(2, 4),
@@ -270,6 +351,36 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
     } finally {
       setLoadingHint(false);
     }
+  };
+
+  const handleToggleBestLine = () => {
+    if (!activeCard || (!activeCard.bestPvUci.length && !activeCard.bestMoveUci)) return;
+    setRefutationStep(null);
+    const isOpening = linePreview?.kind !== 'best';
+    if (isOpening && !attemptResult) {
+      // Showing the best line before attempting resets BOTH streaks
+      setUsedBest(true);
+      setStreaks((prev) => ({ ...prev, noHintCurrent: 0, withHintCurrent: 0 }));
+      void api
+        .recordMistakeStreakEvent('used_best')
+        .then((res) => setStreaks(res.streaks))
+        .catch(() => {});
+    }
+    setLinePreview((prev) => {
+      if (prev?.kind === 'best') return null;
+      const pvUci =
+        activeCard.bestPvUci.length > 0 ? activeCard.bestPvUci : [activeCard.bestMoveUci];
+      const pvSan =
+        activeCard.bestPvSan.length > 0 ? activeCard.bestPvSan : [activeCard.bestMoveSan];
+      return {
+        label: `Best Line: ${activeCard.bestMoveSan}`,
+        baseFen: activeCard.fen,
+        pvUci,
+        pvSan,
+        kind: 'best',
+        step: 1,
+      };
+    });
   };
 
   useEffect(() => {
@@ -326,22 +437,7 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
       }
       if (key === 'b' && activeCard && (activeCard.bestPvUci.length > 0 || activeCard.bestMoveUci)) {
         e.preventDefault();
-        setRefutationStep(null);
-        setLinePreview((prev) => {
-          if (prev?.kind === 'best') return null;
-          const pvUci =
-            activeCard.bestPvUci.length > 0 ? activeCard.bestPvUci : [activeCard.bestMoveUci];
-          const pvSan =
-            activeCard.bestPvSan.length > 0 ? activeCard.bestPvSan : [activeCard.bestMoveSan];
-          return {
-            label: `Best Line: ${activeCard.bestMoveSan}`,
-            baseFen: activeCard.fen,
-            pvUci,
-            pvSan,
-            kind: 'best',
-            step: 1,
-          };
-        });
+        handleToggleBestLine();
         return;
       }
 
@@ -490,7 +586,15 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
     if (!activeCard || attemptResult || refutationStep !== null) return;
     const moveUci = `${from}${to}${promotion ?? ''}`;
     try {
-      const res = await api.attemptMistake(activeCard.id, moveUci, usedHint);
+      const alreadyPassedHere = Boolean(passedCardIdsInSession[activeCard.id]);
+      const res = await api.attemptMistake(
+        activeCard.id,
+        moveUci,
+        usedCue,
+        usedHint,
+        usedBest,
+        !alreadyPassedHere,
+      );
       setAttemptResult({
         passed: res.passed,
         feedback: res.feedback,
@@ -498,6 +602,12 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
         attemptedSan: res.attemptedSan,
         updatedCard: res.mistake,
       });
+      if (res.streaks) {
+        setStreaks(res.streaks);
+      }
+      if (res.passed && !usedBest) {
+        setPassedCardIdsInSession((prev) => ({ ...prev, [activeCard.id]: true }));
+      }
       setCards((prev) => {
         const next = prev.map((c) => (c.id === res.mistake.id ? res.mistake : c));
         const now = Date.now();
@@ -519,23 +629,33 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
     const reordered = orderMistakeQueue(cards, activeCard.id);
     setCards(reordered);
 
-    if (reordered.length <= 1) {
+    const pool = filterCardsForQueue(reordered, queueFilter);
+    if (pool.length === 0) {
+      resetCurrentDrill();
+      return;
+    }
+    if (pool.length === 1 && pool[0].id === activeCard.id) {
       resetCurrentDrill();
       return;
     }
 
     const now = Date.now();
-    const nextNeverTried = reordered.find(
-      (c) => c.id !== activeCard.id && c.timesSeen === 0 && new Date(c.nextReviewAt).getTime() <= now,
-    );
-    const nextDue = reordered.find(
-      (c) => c.id !== activeCard.id && new Date(c.nextReviewAt).getTime() <= now,
-    );
-    const nextCard =
-      nextNeverTried ??
-      nextDue ??
-      reordered.find((c) => c.id !== activeCard.id) ??
-      reordered[0];
+    let nextCard: MistakeCard | undefined;
+    if (queueFilter === 'all') {
+      const nextNeverTried = pool.find(
+        (c) => c.id !== activeCard.id && c.timesSeen === 0 && new Date(c.nextReviewAt).getTime() <= now,
+      );
+      const nextDue = pool.find(
+        (c) => c.id !== activeCard.id && new Date(c.nextReviewAt).getTime() <= now,
+      );
+      nextCard = nextNeverTried ?? nextDue ?? pool.find((c) => c.id !== activeCard.id) ?? pool[0];
+    } else {
+      const curIdx = pool.findIndex((c) => c.id === activeCard.id);
+      nextCard =
+        curIdx >= 0
+          ? pool[(curIdx + 1) % pool.length]
+          : pool.find((c) => c.id !== activeCard.id) ?? pool[0];
+    }
 
     setActiveCardId(nextCard.id);
     resetCurrentDrill();
@@ -558,7 +678,7 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
     <div className="space-y-4">
       {/* Top Stats & Filters */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-5">
+        <div className="flex flex-wrap items-center gap-4">
           <div>
             <div className="text-[11px] text-slate-400 uppercase">Due for Drill</div>
             <div className="text-2xl font-bold text-rose-400">{dueCount}</div>
@@ -570,8 +690,43 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
           </div>
           <div className="h-8 w-px bg-slate-800" />
           <div>
-            <div className="text-[11px] text-slate-400 uppercase">Mastered (3+ Streak)</div>
+            <div className="text-[11px] text-slate-400 uppercase">Mastered (3+)</div>
             <div className="text-2xl font-bold text-emerald-400">{masteredCount}</div>
+          </div>
+          <div className="h-8 w-px bg-slate-800" />
+          <div
+            className="bg-amber-950/35 border border-amber-500/35 rounded-lg px-3 py-1.5"
+            title="Consecutive solves WITHOUT Positional Cue (S), Hint (H), or Show Best (B). Resets on S, H, B, or miss."
+          >
+            <div className="text-[10px] font-bold uppercase text-amber-300 flex items-center gap-1">
+              <Flame className="w-3 h-3 text-amber-400" />
+              Streak (No Clue)
+            </div>
+            <div className="flex items-baseline gap-2">
+              <span className="text-xl font-extrabold text-white font-mono">
+                {streaks.noHintCurrent}
+              </span>
+              <span className="text-[10px] text-amber-200/80 font-mono">
+                Best: {streaks.noHintBest}
+              </span>
+            </div>
+          </div>
+          <div
+            className="bg-teal-950/35 border border-teal-500/35 rounded-lg px-3 py-1.5"
+            title="Consecutive solves with Positional Cue (S) allowed. Resets if Hint (H) or Show Best (B) is used, or on miss."
+          >
+            <div className="text-[10px] font-bold uppercase text-teal-300 flex items-center gap-1">
+              <Compass className="w-3 h-3 text-teal-400" />
+              Streak (With S Clue)
+            </div>
+            <div className="flex items-baseline gap-2">
+              <span className="text-xl font-extrabold text-white font-mono">
+                {streaks.withHintCurrent}
+              </span>
+              <span className="text-[10px] text-teal-200/80 font-mono">
+                Best: {streaks.withHintBest}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -617,6 +772,42 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
             />
             Hard mode (hide blunder)
           </label>
+        </div>
+
+        {/* Queue Focus Filter Pills */}
+        <div className="w-full pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+            Queue:
+          </span>
+          {(
+            [
+              { id: 'all', label: `All (${cards.length})`, activeCls: 'bg-emerald-500 text-slate-950 border-emerald-400' },
+              { id: 'new', label: `New (${queueCounts.newCount})`, activeCls: 'bg-amber-400 text-slate-950 border-amber-300' },
+              {
+                id: 'reviews_due',
+                label: `Due Reviews 1–2/3 (${queueCounts.reviewsDueCount})`,
+                activeCls: 'bg-sky-400 text-slate-950 border-sky-300',
+              },
+              {
+                id: 'almost_mastered',
+                label: `Almost Mastered 2/3 (${queueCounts.almostMasteredCount})`,
+                activeCls: 'bg-violet-400 text-slate-950 border-violet-300',
+              },
+            ] as const
+          ).map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              onClick={() => handleChangeQueueFilter(pill.id)}
+              className={`px-2.5 py-1 rounded-lg border font-semibold transition ${
+                queueFilter === pill.id
+                  ? pill.activeCls
+                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              {pill.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -816,9 +1007,12 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
                   )}
                 </div>
                 <div className="text-right">
-                  <div className="text-[10px] text-slate-400 flex items-center gap-1 justify-end">
+                  <div
+                    className="text-[10px] text-slate-400 flex items-center gap-1 justify-end"
+                    title="Consecutive clean passes on this specific card (3 = Mastered)"
+                  >
                     <Flame className="w-3 h-3 text-amber-400" />
-                    Streak: {activeCard.repetitions}
+                    Card Mastery: {activeCard.repetitions} / 3
                   </div>
                   <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
                     {formatDueLabel(activeCard.nextReviewAt)}
@@ -894,29 +1088,12 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
                     </button>
                     {(activeCard.bestPvUci.length > 0 || activeCard.bestMoveUci) && (
                       <button
-                        onClick={() => {
-                          setRefutationStep(null);
-                          setLinePreview((prev) => {
-                            if (prev?.kind === 'best') return null;
-                            const pvUci =
-                              activeCard.bestPvUci.length > 0
-                                ? activeCard.bestPvUci
-                                : [activeCard.bestMoveUci];
-                            const pvSan =
-                              activeCard.bestPvSan.length > 0
-                                ? activeCard.bestPvSan
-                                : [activeCard.bestMoveSan];
-                            return {
-                              label: `Best Line: ${activeCard.bestMoveSan}`,
-                              baseFen: activeCard.fen,
-                              pvUci,
-                              pvSan,
-                              kind: 'best',
-                              step: 1,
-                            };
-                          });
-                        }}
-                        title="Toggle best line on board (Shortcut: B)"
+                        onClick={handleToggleBestLine}
+                        title={
+                          attemptResult
+                            ? 'Toggle best line on board (Shortcut: B)'
+                            : 'Show best line on board — resets both solve streaks (Shortcut: B)'
+                        }
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold"
                       >
                         <Play className="w-3.5 h-3.5" />
@@ -1162,29 +1339,12 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
                     </button>
                     {(activeCard.bestPvUci.length > 0 || activeCard.bestMoveUci) && (
                       <button
-                        onClick={() => {
-                          setRefutationStep(null);
-                          setLinePreview((prev) => {
-                            if (prev?.kind === 'best') return null;
-                            const pvUci =
-                              activeCard.bestPvUci.length > 0
-                                ? activeCard.bestPvUci
-                                : [activeCard.bestMoveUci];
-                            const pvSan =
-                              activeCard.bestPvSan.length > 0
-                                ? activeCard.bestPvSan
-                                : [activeCard.bestMoveSan];
-                            return {
-                              label: `Best Line: ${activeCard.bestMoveSan}`,
-                              baseFen: activeCard.fen,
-                              pvUci,
-                              pvSan,
-                              kind: 'best',
-                              step: 1,
-                            };
-                          });
-                        }}
-                        title="Toggle best line on board (Shortcut: B)"
+                        onClick={handleToggleBestLine}
+                        title={
+                          attemptResult
+                            ? 'Toggle best line on board (Shortcut: B)'
+                            : 'Show best line on board — resets both solve streaks (Shortcut: B)'
+                        }
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold"
                       >
                         <Play className="w-3.5 h-3.5" />
@@ -1307,15 +1467,33 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
               linePreview={linePreview}
               refutationStep={refutationStep}
               hintComparison={hintComparison}
+              attemptResult={attemptResult}
             />
 
             {/* Mistake Bank List */}
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                Mistake Queue ({cards.length})
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Mistake Queue ({visibleCards.length}
+                  {queueFilter !== 'all' ? ` of ${cards.length}` : ''})
+                </div>
+                {queueFilter !== 'all' && visibleCards.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleChangeQueueFilter('all')}
+                    className="text-[11px] text-emerald-400 hover:underline font-semibold"
+                  >
+                    Show All
+                  </button>
+                )}
               </div>
+              {visibleCards.length === 0 ? (
+                <div className="text-xs text-slate-400 text-center py-4">
+                  All caught up in this queue filter! Switch to another queue pill above.
+                </div>
+              ) : (
               <div className="space-y-1.5 max-h-80 overflow-y-auto pr-1">
-                {cards.map((c) => {
+                {visibleCards.map((c) => {
                   const isDue = new Date(c.nextReviewAt).getTime() <= Date.now();
                   return (
                     <div
@@ -1330,7 +1508,7 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           {!isDue && (
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                           )}
@@ -1344,6 +1522,19 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
                           {c.timesSeen === 0 && isDue && (
                             <span className="text-[10px] font-bold px-1.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
                               New
+                            </span>
+                          )}
+                          {c.repetitions >= 1 && (
+                            <span
+                              className={`text-[10px] font-mono font-bold px-1.5 rounded border shrink-0 ${
+                                c.repetitions >= 3
+                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
+                                  : c.repetitions === 2
+                                    ? 'bg-violet-500/20 text-violet-300 border-violet-500/35'
+                                    : 'bg-sky-500/20 text-sky-300 border-sky-500/35'
+                              }`}
+                            >
+                              {c.repetitions >= 3 ? '★ Mastered' : `${c.repetitions}/3`}
                             </span>
                           )}
                           <span
@@ -1377,6 +1568,7 @@ export const MistakeTrainer: React.FC<MistakeTrainerProps> = ({
                   );
                 })}
               </div>
+              )}
             </div>
           </div>
         </div>

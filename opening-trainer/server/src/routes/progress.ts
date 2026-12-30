@@ -16,13 +16,24 @@ progressRouter.get('/', (_req, res) => {
 
   const { stats: openingStats, recommendations } = buildOpeningReport(ccGames, localGames, mistakes);
 
-  // Compute rolling estimated Opening Elo from recent analyzed games (local + Chess.com)
-  const recentAnalyzedAccuracies: Array<{ ts: string; acc: number; elo: number; source: 'local' | 'chesscom' }> = [
+  // Compute rolling estimated Opening Elo & Opening Accuracy timeline from analyzed games (local + Chess.com)
+  const recentAnalyzedAccuracies: Array<{
+    ts: string;
+    acc: number;
+    elo: number;
+    source: 'local' | 'chesscom';
+    openingName: string;
+    blunders: number;
+    mistakes: number;
+  }> = [
     ...localGames.map((g) => ({
       ts: g.createdAt,
       acc: g.openingAccuracy,
       elo: g.estimatedOpeningElo,
       source: 'local' as const,
+      openingName: g.openingName,
+      blunders: g.blundersCount ?? 0,
+      mistakes: g.mistakesCount ?? 0,
     })),
     ...ccGames
       .filter((g) => g.analyzed && typeof g.openingAccuracy === 'number' && typeof g.estimatedOpeningElo === 'number')
@@ -31,6 +42,9 @@ progressRouter.get('/', (_req, res) => {
         acc: g.openingAccuracy!,
         elo: g.estimatedOpeningElo!,
         source: 'chesscom' as const,
+        openingName: g.openingName,
+        blunders: g.blundersCount ?? 0,
+        mistakes: g.mistakesCount ?? 0,
       })),
   ].sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime());
 
@@ -91,7 +105,7 @@ progressRouter.get('/', (_req, res) => {
     chessComProfile: ccProfile,
     eloHistory,
     chessComTimelines,
-    accuracyTimeline: recentAnalyzedAccuracies.slice(-60),
+    accuracyTimeline: recentAnalyzedAccuracies.slice(-100),
     openingStats,
     openingPracticeStats: practiceSummary.stats,
     recommendations,
